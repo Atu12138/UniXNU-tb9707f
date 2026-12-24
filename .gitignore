@@ -23,3 +23,13 @@ unixnu.local.toml
 # Measurement artefacts that are inputs to a round, not sources
 *.trustcache
 *.dbr
+
+# Proprietary vendor firmware blobs (never commit; see proprietary-files.txt)
+/firmware/
+package/Y700TouchFw.c
+package/Y700BtFw.c
+
+# Local backup files
+*.bak
+*.bak-*
+*.b*bak

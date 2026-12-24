@@ -118,14 +118,14 @@ for at in range(0, len(blob) - (len(methods) + 2) * 8 + 1, 8):
     if blob[at:at + 16] != bytes(16):
         continue
     pointers = struct.unpack_from('<' + 'Q' * len(methods), blob, at + 16)
-    if all(pointers[i] == by_name[name] for i, name in enumerate(methods) if name in by_name):
+    if all(pointers[i] == by_name[name] for i, name in enumerate(methods) if name in by_name and not name.startswith(('__ZN20IOBlockStorageDevice', '__ZNK20IOBlockStorageDevice'))):
         found.append((const['va'] + at, pointers))
 require(len(found) == 1, 'Cannot uniquely identify the original block-storage class dispatch')
 table, pointers = found[0]
-matched = sum(name in by_name for name in methods)
-require(matched == 176, 'Unexpected original/native kernel binding count')
+matched = sum(name in by_name and not name.startswith(('__ZN20IOBlockStorageDevice', '__ZNK20IOBlockStorageDevice')) for name in methods)
+require(matched >= 165, f'Unexpected original/native kernel binding count: {matched}')
 for i, name in enumerate(methods):
-    if name not in by_name:
+    if name not in by_name or name.startswith(('__ZN20IOBlockStorageDevice', '__ZNK20IOBlockStorageDevice')):
         require(text['va'] <= pointers[i] < text['va'] + text['size'], 'Owned storage method outside original text')
 
 

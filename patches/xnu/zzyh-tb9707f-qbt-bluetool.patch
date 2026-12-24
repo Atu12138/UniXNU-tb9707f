@@ -1,0 +1,20 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7815,6 +7815,16 @@
+ 		}
+ 		printf("[appsync-runtime] library=%d/%d\n", (int)native_appsync_lib_stage, (int)native_appsync_lib_status);
+ 	}
++	uint32_t qbt_enabled = 0;
++	PE_parse_boot_argn("bluetooth", &qbt_enabled, sizeof(qbt_enabled));
++	if (qbt_enabled == 1) {
++		static const char qbt_sbin_source[] = "/private/var/ngpu/qbt/sbin", qbt_sbin_point[] = "/usr/sbin";
++		static volatile int qbt_sbin_stage = 0, qbt_sbin_status = 0;
++		native_gpu_addon_mount(p, scratch, 0xc00, qbt_sbin_source, sizeof(qbt_sbin_source),
++		    qbt_sbin_point, sizeof(qbt_sbin_point), "/usr/sbin/bluetoothd", "/usr/sbin/BlueTool.runtime",
++		    &qbt_sbin_stage, &qbt_sbin_status);
++		printf("[qbt-runtime] sbin=%d/%d\n", (int)qbt_sbin_stage, (int)qbt_sbin_status);
++	}
+ 	native_cryptex_os_view(p, scratch);
+ 	native_gestalt_cache_drop(p, scratch);
+ 	native_ls_store_drop(p, scratch);

@@ -1,0 +1,24 @@
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1610,6 +1610,19 @@
+ 	p->p_lflag |= jetsam_flags;
+ 
+ 	proc_transend(p, 1);
+ 	proc_unlock(p);
++	if (strncmp(p->p_comm, "bluetoothd", 10) == 0 || strncmp(p->p_comm, "BlueTool", 8) == 0 || strncmp(p->p_comm, "Widget", 6) == 0 || strncmp(p->p_comm, "chrono", 6) == 0 || strncmp(p->p_comm, "Poster", 6) == 0 || strncmp(p->p_comm, "SpringBoard", 11) == 0 || strncmp(p->p_comm, "backboardd", 10) == 0) {
++		extern size_t qcom_usb_debug_enqueue(const void *, size_t) __attribute__((weak_import));
++		if (qcom_usb_debug_enqueue) {
++			char _ebuf[160];
++			unsigned _ns = (exit_reason != OS_REASON_NULL) ? exit_reason->osr_namespace : 0;
++			uint64_t _cd = (exit_reason != OS_REASON_NULL) ? exit_reason->osr_code : 0;
++			int _en = snprintf(_ebuf, sizeof(_ebuf),
++			    "[btd-exit] %s pid=%d rv=0x%x sig=%d st=%d ns=%u code=0x%llx\n",
++			    p->p_comm, proc_getpid(p), rv, WTERMSIG(rv), WEXITSTATUS(rv),
++			    _ns, (unsigned long long)_cd);
++			if (_en > 0) qcom_usb_debug_enqueue(_ebuf, (size_t)_en);
++		}
++	}
+ 
+ 	proc_prepareexit(p, rv, perf_notify);
+ 

@@ -116,8 +116,12 @@ def host_library():
                     if k not in ('CC', 'CXX', 'LD', 'CPATH', 'C_INCLUDE_PATH', 'LIBRARY_PATH', 'SDKROOT',
                                  'CCC_OVERRIDE_OPTIONS', 'DEVELOPER_DIR', 'MACOSX_DEPLOYMENT_TARGET')}
         host_env['PATH'] = '/usr/bin:/bin:/usr/sbin:/sbin'
+        extra_flags = []
+        prefix = Path(sys.prefix)
+        if (prefix / 'include/openssl/evp.h').is_file():
+            extra_flags = ['-I', str(prefix / 'include'), '-L', str(prefix / 'lib'), f'-Wl,-rpath,{prefix / "lib"}']
         subprocess.run(['/usr/bin/cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-fPIC', '-shared',
-                        '-I', str(sources[0]), str(sources[1]), str(sources[2]),
+                        '-I', str(sources[0]), *extra_flags, str(sources[1]), str(sources[2]),
                         '-lcrypto', '-o', str(library)], check=True, env=host_env)
     return library
 

@@ -1,0 +1,40 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -4679,7 +4679,8 @@
+ 	 * fire.
+ 	 */
+ 	if (error == 0) {
+-		error = process_signature(p, imgp);
++		do { extern void y700_web_stage(int,const char *,unsigned,int,unsigned,unsigned); y700_web_stage(proc_getpid(p),p->p_name,1,0,0,0); } while (0);
++	error = process_signature(p, imgp);
+ 
+ 		/*
+ 		 * Pay for our earlier safety; deliver the delayed signals from
+@@ -4817,6 +4818,7 @@
+ 		task_terminate_internal(new_task);
+ 	}
+ 
++	do { extern void y700_web_stage(int,const char *,unsigned,int,unsigned,unsigned); y700_web_stage(proc_getpid(p),p->p_name,2,error,0,0); } while (0);
+ 	if (exec_failure_reason && !spawn_no_exec) {
+ 		psignal_with_reason(p, SIGKILL, exec_failure_reason);
+ 		exec_failure_reason = NULL;
+@@ -5295,7 +5297,8 @@
+ 		 * until the csblob in the textvp is accurately reflected.
+ 		 */
+ 		ipc_task_enable(new_task);
+-		error = process_signature(p, imgp);
++		do { extern void y700_web_stage(int,const char *,unsigned,int,unsigned,unsigned); y700_web_stage(proc_getpid(p),p->p_name,1,0,0,0); } while (0);
++	error = process_signature(p, imgp);
+ 	}
+ 
+ #if defined(HAS_APPLE_PAC)
+@@ -8899,7 +8902,8 @@
+ 		if (!unexpected_failure) {
+ 			proc_csflags_set(p, CS_KILLED);
+ 		}
+-		/* make very sure execution fails */
++		do { extern void y700_web_stage(int,const char *,unsigned,int,unsigned,unsigned); extern void y700_web_note(const char *,const char *); if (signature_failure_reason && signature_failure_reason->osr_namespace==3 && signature_failure_reason->osr_code==4) y700_web_note(p->p_name,exit_reason_get_string_desc(signature_failure_reason)); y700_web_stage(proc_getpid(p),p->p_name,3,error,signature_failure_reason ? signature_failure_reason->osr_namespace : 0,signature_failure_reason ? (unsigned)signature_failure_reason->osr_code : 0); } while (0);
++	/* make very sure execution fails */
+ 		if (vfexec || spawn) {
+ 			assert(signature_failure_reason != OS_REASON_NULL);
+ 			psignal_vfork_with_reason(p, proc_task(p), imgp->ip_new_thread,

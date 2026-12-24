@@ -1,118 +1,64 @@
 # UniXNU-tb9707f
 
-Device repository for the **Lenovo Legion Y700 (TB-9707F)** tablet, Qualcomm
-**SM8250-AB** (Snapdragon 870 / kona), targeting **iPadOS 17.7.11 (21H461)**.
+Device repository for the **Lenovo Legion Y700 Gen 1 (`TB-9707F`)** tablet, Qualcomm
+**SM8250-AC** (Snapdragon 870 / `kona`), targeting **iPadOS 17.7.11 (`21H461`)**.
 
 | Repository | Contents |
 | --- | --- |
 | [UniXNU](https://github.com/UniXNU/UniXNU) | Build tools, component catalog, ARM64 and OS profiles |
 | [UniXNU-sm8250-common](https://github.com/FFT-infra/UniXNU-sm8250-common) | Shared SM8250 resources: DTSI, config fragment, XNU patches, A650 GMU kit |
-| [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) | Upstream UEFI platform: ships `Platforms/Lenovo/9707fPkg`, `Resources/Configs/9707f.toml` and `Resources/DTBs/9707f.dtb` for this model |
-| `uefi-tb9707f` | That checkout plus the UniXNU modules in its DSC and FDF (to be created) |
+| [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) | Upstream UEFI platform (`Platforms/Lenovo/9707fPkg`, `Resources/DTBs/9707f.dtb`) |
 
-Porting record: [`porting.toml`](porting.toml) — the authoritative statement of what is
-verified. Read <https://unixnu.com/porting/records> for its levels.
+Porting record: [`porting.toml`](porting.toml) — verified by `porting-record.py check` (13/13 structured areas checked).
+Hardware verification log: [`docs/b513-hardware-verification.md`](docs/b513-hardware-verification.md).
 
-## State
+## Current State (`b513`, Device-Verified)
 
-**没token了，做不动了TvT**  
-**Built and installed; not yet booted.** Every stage builds on the host and the boot image
-is written to `boot_b`, verified byte for byte. The tablet still boots Android from slot
-`a`; selecting slot `b` is the remaining step, and it needs someone watching the panel
-because this bootloader has no `fastboot boot` and no serial console is wired up yet.
-See [`docs/build-record.md`](docs/build-record.md).
+**Boots full iPadOS 17.7.11 (`21H461`) desktop on `slot b` while preserving stock Android on `slot a` (128 GiB UFS dual-boot with 24 GiB Data carve-out).**
 
-Measured on the unit itself: `compatible` is `qcom,kona-mtp qcom,kona qcom,mtp`,
-`qcom,msm-id` is `0x164 0x20001`, `qcom,board-id` is `0x2010008`, `cpu7`'s maximum
-frequency is 3187200 kHz, the bootloader reports `product: kona` and `unlocked: yes`, and the
-RAM is ~11.9 GiB across three banks. The unit answers `ro.product.device=sheng` and
-`ro.product.model=24018RPACC` because it runs a modified ROM that presents a Xiaomi identity;
-no value here is taken from a property a ROM can rewrite.
-
-Values that upstream Mu-Silicium already answers for this model, because it vendors the
-device tree and the platform package:
-
-| Input | Value | Source |
+| Subsystem | Status | Notes |
 | --- | --- | --- |
-| DRAM | two banks, 0x80000000+0x3bb00000 and 0xc0000000+0x1c0000000 (8 GiB) | `Resources/DTBs/9707f.dts` |
-| Splash reservation | 0x9c000000+0x2300000, label `cont_splash_region` | same |
-| Firmware volume | base 0x9fc00000, size 0x300000 | `Resources/Configs/9707f.toml`, `MemoryMapLib.c` |
-| Boot image | header_version 4, gzip, appended DTB | `Resources/Configs/9707f.toml` |
-| SoC type | `SOC_TYPE = 2` (SM8250-AC) | `Platforms/Lenovo/9707fPkg/9707f.dsc` |
-| Panel | Novatek NT36523 LCD, 1600x2560 via two DSI controllers at 800x2560 each, video mode, C-PHY, 120/60 Hz, clock 998900344 Hz | `Resources/DTBs/9707f.dts` |
-| Backlight | `bl_ctrl_external`, levels 1..255; TE on TLMM 66, reset on TLMM 75 | same |
-| Touch | Novatek NVT-ts on `qcom,spi-geni` at 0x880000 (QUPv3 wrapper 2), 15 MHz, IRQ TLMM 39, pen + WGP stylus declared | same |
-| Wi-Fi | QCA6390 (ath11k), no catalog component | same |
-| USB | DWC3 at 0xa600000 | stock kernel command line |
-| Console | `ttyMSM0`, GENI UART at 0xa90000 | stock kernel command line |
-| Boot state | the captured tree reports `verifiedbootstate=orange` (unlocked) | stock kernel command line |
+| Boot / Dual-Boot | ✅ Working | `boot_b` (`header_version=2`, ~65.8 MiB) via Mu-Silicium UEFI + DarwinBoot; `slot a` Android untouched |
+| CPU / SMP / Thermal | ✅ Working | 8× Kryo 585 cores online, SGI IPIs, `cpufreq=3` (1804/2419/3187 MHz), `pmgr=2` |
+| Storage (UFS) | ✅ Working | Native SM8250 UFS (`ShengUfs`) + persistent 24 GiB APFS Data carve-out (`sheng-data-persist=2`) |
+| Display & Backlight | ✅ Working | 8.8" 2560×1600 120 Hz Novatek NT36523 LCD (`dpu-scanout=2`, `vsync=120`), external backlight (`BL700`) |
+| GPU (Adreno 650) | ✅ Working | Turnip + NativeAdrenoMetal (`NativeSandboxGrantProcess="*"`); coalesced 120 Hz landscape rotation (**84.0% 120 Hz**); dynamic weak-owner source slots (zero flicker); legacy MTLB/AIR shader support (**Douyin / Safari video playback working**) |
+| Touch & Buttons | ✅ Working | Novatek SPI multitouch (`touch=4`, `touch-hid=1`) + power/volume keys (`BTN700`) |
+| Wi-Fi & Bluetooth | ✅ Working | QCA6390 Wi-Fi (`ath11k`, internet verified) + QCA6390 Bluetooth (`bluetooth=1`, `bluetoothd` + `BlueTool` active) |
+| Audio | ✅ Working | Qualcomm ADSP + CS35L45 speakers (`ShengAudio.driver`) |
+| Battery & Power | ✅ Working | `BAT700` gauge (percentage, voltage, current, temperature, charging state) |
+| USB Diagnostics | ✅ Working | USB CDC-ACM telemetry & remote control (`qcom-usb-debug=1`, `qcom-usb-ctl=1`) |
 
-Measured on the unit, and cross-checked against the bootloader:
+## Proprietary Firmware
 
-| Input | Value | Confirmed by |
-| --- | --- | --- |
-| DRAM | three banks, ~11.9 GiB; handoff range 0xc0000000+0x2c0000000 (11 GiB) | `/proc/device-tree/memory/reg`, `MemTotal: 11936476 kB` |
-| userdata | first_lba 2315048, last_lba 61933562, 4096-byte blocks | `partition-size:userdata 0x38DB4D3000` |
-| boot partitions | 100663296 bytes each (96 MiB) | `partition-size:boot_a/boot_b 0x6000000` |
-| Slots | `a` active; `boot_a` and `boot_b` held identical stock content | `current-slot: a`, partition dumps |
-| Firmware state | `unlocked: yes`, `product: kona` | `fastboot getvar` |
-| `fastboot boot` | **not implemented** — `FAILED (remote: 'unknown command')` | measured; bring-up must flash a slot |
+Per UniXNU policy, proprietary vendor firmware blobs (Novatek touch firmware, QCA6390 Wi-Fi/BT firmware, ADSP/CS35L45 audio firmware, Apple IPSW/trust caches) are **not** committed to this repository. See [`proprietary-files.txt`](proprietary-files.txt) for required inputs extracted from the device.
 
-See [`docs/device-inputs.md`](docs/device-inputs.md) for how each was read.
-
-## Device specifications (vendor specification, not yet device-verified)
-
-| Item | Value |
-| --- | --- |
-| Device | Lenovo Legion Y700, model TB-9707F |
-| SoC | Snapdragon 870. Upstream's `9707fPkg` declares `SOC_TYPE = 2`, which that package documents as SM8250-AC; a unit reporting a different `ro.board.platform` needs a different `SOC_TYPE`. |
-| CPU | 1x Cortex-A77 @ 3.2 GHz, 3x Cortex-A77 @ 2.42 GHz, 4x Cortex-A55 @ 1.8 GHz |
-| GPU | Adreno 650 |
-| Display | 8.8 inch LCD, 2560x1600, 120 Hz |
-| Storage | UFS 3.1 |
-| RAM | LPDDR5, SKU-dependent |
-| Target OS | iPadOS 17.7.11, build 21H461, donor class `j120ap` |
-
-## Prerequisites
-
-- A UniXNU checkout beside this repository (`../UniXNU`), and `../uefi-tb9707f` for the
-  firmware step.
-- The donor IPSW components under `../UniXNU/out/ipsw/21H461/`, including
-  `kernelcache.decompressed`. Set `UNIXNU_KERNELCACHE` to build without network access.
-- A `fastboot`-capable host. The tablet's bootloader must accept `fastboot boot`.
-
-## Build
-
-Run from the UniXNU checkout:
+## Build & Flash
 
 ```sh
+git clone https://github.com/UniXNU/UniXNU
+cd UniXNU
 ./unixnu defconfig tb9707f_defconfig -D ../UniXNU-tb9707f
-./unixnu fetch      -D ../UniXNU-tb9707f
-./unixnu status --json -D ../UniXNU-tb9707f
-./unixnu tree       -D ../UniXNU-tb9707f
-./unixnu build kernel  -D ../UniXNU-tb9707f
-./unixnu build package -D ../UniXNU-tb9707f
-./unixnu build firmware -D ../UniXNU-tb9707f --uefi ../uefi-tb9707f
-./unixnu build payload  -D ../UniXNU-tb9707f --unique-chip-id <hex> --trust-cache <bundle>
-./unixnu bootimg -D ../UniXNU-tb9707f --uefi ../uefi-tb9707f --dtb <firmware.dtb> -o boot.img
+./unixnu fetch -D ../UniXNU-tb9707f
+./unixnu build kernel payload -D ../UniXNU-tb9707f \
+  --uefi ../uefi-tb9707f \
+  --unique-chip-id <YOUR_CHIP_ID> \
+  --data-ramdisk <DATA_SEED.dbr> \
+  --trust-cache <TRUST.bin> \
+  --gpu-addon <GPU_ADDON.bin>
+./unixnu bootimg -D ../UniXNU-tb9707f \
+  --uefi ../uefi-tb9707f \
+  --dtb ../uefi-tb9707f/Resources/DTBs/9707f.dtb
 ```
 
-Read [porting](https://unixnu.com/porting/) and the
-[bring-up order](https://unixnu.com/porting/bring-up) before the first build.
+Flash **only** `boot_b` (never overwrite `boot_a` if keeping Android dual-boot):
 
-## Layout
-
-| Path | Contents |
-| --- | --- |
-| `board.toml` | Board selection, userdata geometry, payload and ADT inputs |
-| `feeds.toml` | SoC source pin and board driver overrides |
-| `dts/tb9707f.dts` | Board memory, reserved regions and enabled peripherals |
-| `configs/tb9707f_defconfig` | Device kernel configuration |
-| `patches/xnu/series` | Board XNU patches in application order |
-| `porting.toml` | Porting record rendered by the documentation site |
-| `package/` | Board packaging, appears as `kits/tb9707f` |
-| `proprietary-files.txt` | Firmware inputs and hashes |
+```sh
+fastboot flash boot_b out/tb9707f/ipados-17.7.11-21H461/tb9707f/boot/boot.img
+fastboot set_active b
+fastboot reboot
+```
 
 ## License
 
-BSD-2-Clause-Patent. See `LICENSE`.
+BSD-2-Clause-Patent. See `LICENSE` in the UniXNU repository.

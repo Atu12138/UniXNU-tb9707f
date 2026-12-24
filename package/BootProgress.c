@@ -25,6 +25,7 @@ int snprintf(char *buf, size_t size, const char *format, ...);
 // Fault-safe copy, so probing an unmapped stack address returns 0 instead of taking a
 // nested data abort inside the timer interrupt.
 extern unsigned long ml_nofault_copy(unsigned long, unsigned long, unsigned long);
+extern uint64_t ml_io_map(uint64_t phys_addr, uint64_t size);
 
 // Exported by drivers/ArmCpu/ArmCpu.cpp. phase is where the CPU is inside the IRQ path
 // (1 enter, 2 clock, 3 after timer, 4/5 IPI, 0 exit), id is the last ID it took from the GIC,
@@ -593,6 +594,8 @@ boot_progress_active(void)
 void
 boot_progress_putc(char c)
 {
+	extern size_t qcom_usb_debug_enqueue(const void *, size_t) __attribute__((weak_import));
+	if (&qcom_usb_debug_enqueue) { (void)qcom_usb_debug_enqueue(&c, 1); }
 	if (bound) {
 		glyph(c);
 	}
@@ -633,6 +636,7 @@ boot_progress_value(const char *label, uint64_t value)
  * beside it keeps the two failure modes apart. A frozen count with a climbing vct means the
  * counter still runs and only the interrupt stopped being delivered.
  */
+void boot_progress_event(const char *tag, const char *detail);
 void
 boot_progress_timer_tick(uint64_t count, uint64_t vct, uint64_t cval, uint64_t ctl, uint64_t igrp, uint64_t pmr)
 {
@@ -724,6 +728,7 @@ boot_progress_start(void)
 void
 boot_progress_irq(u64 a, u64 b, u64 c)
 {
+	if (frozen) return;
 	static unsigned irq_count;
 	char line[LINE_CHARS];
 	u64 s0 = 0, s1 = 0, s2 = 0;
@@ -818,22 +823,60 @@ boot_progress_critical_exit(int pid, char *name, unsigned long code)
 	}
 }
 
+// Aggregate only system WebKit launch and exit events, including short-lived helpers.
+volatile unsigned y700_web_events[6];
+static int y700_web_name(const char *n) {
+    const char *prefix="com.apple.WebKit";
+    if (!n) return 0;
+    while (*prefix) if (*n++ != *prefix++) return 0;
+    return 1;
+}
+volatile unsigned y700_web_diag[4][7];
+char y700_web_note_text[3][241];
+void y700_web_note(const char *,const char *);
+void y700_web_note(const char *name,const char *message){
+    if(!y700_web_name(name)||name[16]!='.')return;
+    unsigned k=name[17]=='W'?0:name[17]=='N'?1:2;
+    if(y700_web_note_text[k][0])return;
+    snprintf(y700_web_note_text[k],241,"%.240s",message?message:"absent");
+}
+void y700_web_stage(int,const char *,unsigned,int,unsigned,unsigned);
+void y700_web_stage(int pid,const char *name,unsigned stage,int err,unsigned ns,unsigned code)
+{
+    if (!y700_web_name(name)) return;
+    unsigned k = name[16]=='.' ? (name[17]=='W'?0:name[17]=='N'?1:name[17]=='G'?2:3) : 3;
+    volatile unsigned *row=y700_web_diag[k];
+    if(row[0]!=(unsigned)pid) {
+        for(unsigned i=1;i<7;i++)row[i]=0;
+        row[0]=(unsigned)pid;
+    }
+    row[1]|=1U<<stage;
+    if(stage==2)row[2]=(unsigned)err;
+    if(stage==3){row[3]=(unsigned)err;row[4]=ns;row[5]=code;}
+    if(stage==4)row[6]=(unsigned)err;
+}
 void
 boot_progress_process_stage(int pid, const char *name, const char *reason)
 {
-	(void)pid;
-	(void)name;
-	(void)reason;
+    (void)pid;
+    if (!y700_web_name(name)) return;
+    __atomic_fetch_add(&y700_web_events[0],1,__ATOMIC_RELAXED);
+    if (reason) for (;*reason;reason++) if (*reason=='R') {
+        __atomic_fetch_add(&y700_web_events[1],1,__ATOMIC_RELAXED);
+        break;
+    }
 }
 
 void
 boot_progress_exit(int pid, const char *name, int reason, unsigned namespace_id, u64 code)
 {
-	(void)pid;
-	(void)name;
-	(void)reason;
-	(void)namespace_id;
-	(void)code;
+    (void)pid;
+    if (!y700_web_name(name)) return;
+    y700_web_stage(pid,name,4,reason,namespace_id,(unsigned)code);
+    y700_web_events[3]=(unsigned)reason;
+    y700_web_events[4]=namespace_id;
+    y700_web_events[5]=(unsigned)code;
+    __atomic_fetch_add(&y700_web_events[2],1,__ATOMIC_RELEASE);
 }
 
 /*
@@ -976,3 +1019,100 @@ boot_progress_event(const char *tag, const char *detail)
 	    (detail != NULL) ? detail : "");
 	emit_line(text);
 }
+
+/* Satisfy ArmCpu's weak_import reference on Darwin 23 / iPadOS 17 kernels without a sleep hook. */
+extern void (*arm64_platform_sleep_hook)(int);
+void (*arm64_platform_sleep_hook)(int) = 0;
+
+int native_ufs_block_authenticates(void *s, const char *u, void *d) { (void)s; (void)u; (void)d; return -1; }
+
+__asm__(".globl __ZN7IOMedia9metaClassE\n.set __ZN7IOMedia9metaClassE, 0xfffffff006add1f8\n");
+
+int ml_static_mfree_prepare(uintptr_t a, size_t s) { (void)a; (void)s; return 0; }
+int native_ufs_store_write_cached(uint64_t b, uint32_t n, const void *s) { (void)b; (void)n; (void)s; return 0; }
+
+/* Y700_LEGACY_DISPLAY_STUBS */
+/* provided by Adreno650: int native_gpu_trace_enabled(v */
+const unsigned native_legacy_request_layout[6] = {17,81,792,804,816,2624};
+/* provided by Adreno650: void native_gpu_trace_record(v */
+int boot_kthread_report_nth(void) { return 0; }
+void boot_progress_cancel_scanout(void) {}
+int boot_progress_prepare_scanout(void) { boot_progress_freeze(); return 1; }
+int boot_progress_pulse_anchor(void) { return 0; }
+/* provided by Adreno650: void native_adreno_arm_display */
+/* provided by Adreno650: void native_adreno_disarm_disp */
+/* provided by Adreno650: int native_adreno_fences(void) */
+/* provided by Adreno650: int native_adreno_fences_detai */
+/* provided by Adreno650: void native_adreno_register_di */
+/* provided by Adreno650: int native_adreno_surface_fenc */
+char boot_progress_ext[8][48];
+void native_touch_probe(void) {}
+void sheng_adsp_probe(void) {}
+void sheng_audio_probe(void) {}
+/* void sheng_backlight_display(int on) { (void)on; } */
+/* void sheng_backlight_probe(void) {} */
+void sheng_battery_probe(void) {}
+__attribute__((weak)) void sheng_bluetooth_probe(void) {}
+void sheng_board_clock_probe(void) {}
+void sheng_buttons_probe(void) {}
+void sheng_devauth_probe(void) {}
+void sheng_dpu_probe(void) {}
+void sheng_ethernet_probe(void) {}
+void sheng_fingerprint_probe(void) {}
+void sheng_gpu_pool_probe(void) {}
+void sheng_gpu_power_probe(void) {}
+void sheng_keyboard_probe(void) {}
+void sheng_sleep_probe(void) {}
+void sheng_software_aes_probe(void) {}
+void sheng_thermal_level_probe(void) {}
+void sheng_thermal_probe(void) {}
+void sheng_usb_probe(void) {}
+void sheng_video_probe(void) {}
+void sheng_wifi_probe(void) {}
+
+/* Y700_HID_STUBS */
+void boot_log_startup_result(const char *s, int r) { (void)s; (void)r; }
+/* native_buttons_set_sink now provided by Y700ButtonsProbe.cpp */
+/* native_touch_* now provided by Y700TouchProbe.cpp */
+
+void boot_progress_hud(const char *text)
+{
+	if (!fb_base || !fb_w || !fb_h || !text) {
+		return;
+	}
+	for (u32 y = 28; y < 28 + LINE_H && y < fb_h; y++) {
+		volatile u32 *row = (volatile u32 *)(void *)(fb_base + (u64)y * fb_rb);
+		for (u32 x = 0; x < fb_w; x++) {
+			row[x] = 0xff000000U;
+		}
+	}
+	draw_text_at(28, text);
+}
+
+/* Adreno650 / NativeLegacyDisplay bridge stubs */
+void native_adreno_arm_display_watch(void) {}
+void native_adreno_disarm_display_watch(void) {}
+void native_adreno_register_display_wake(void) {}
+int native_adreno_surface_fence(void) { return 0; }
+volatile uint32_t native_gpu_dcvs[15];
+unsigned int native_pmap_user_mappings(unsigned int p, void **a, uint64_t *b, char *c) { (void)p; (void)a; (void)b; (void)c; return 0; }
+int boot_log_export_put(uint32_t g, uint32_t t, uint32_t o, const void *d, uint32_t s) { (void)g; (void)t; (void)o; (void)d; (void)s; return 0; }
+
+void boot_progress_hud_row(unsigned rowIdx, const char *text)
+{
+	if (!fb_base || !fb_w || !fb_h || !text) {
+		return;
+	}
+	u32 y0 = 28 + rowIdx * LINE_H;
+	for (u32 y = y0; y < y0 + LINE_H && y < fb_h; y++) {
+		volatile u32 *row = (volatile u32 *)(void *)(fb_base + (u64)y * fb_rb);
+		for (u32 x = 0; x < fb_w; x++) {
+			row[x] = 0xff000000U;
+		}
+	}
+	draw_text_at(y0, text);
+}
+
+void boot_progress_persist(const char *text, uint32_t color) { (void)text; (void)color; }
+
+/* qcom_usb_debug_write provided by QcomXnuUsbDebug */

@@ -25,7 +25,7 @@ diff --git a/bsd/net/dlil.c b/bsd/net/dlil.c
  
  	/*
  	 * Create ifnet detacher thread.
-@@ -2900,5 +2902,59 @@
+@@ -2900,5 +2902,51 @@
  	 * scheduled and run at least once before we proceed
  	 */
  	lck_mtx_lock(&dlil_thread_sync_lock);
@@ -51,10 +51,6 @@ diff --git a/bsd/net/dlil.c b/bsd/net/dlil.c
 +		extern volatile uint32_t armdt_platform_cpu_count;
 +		extern volatile uint32_t armdt_platform_configured;
 +		extern volatile uint32_t armdt_platform_device_count;
-+		extern volatile uint32_t armdt_probe_called;
-+		extern volatile uint32_t armdt_start_called;
-+		extern volatile uint32_t armdt_configure_entered;
-+		extern volatile uint32_t armdt_fail_stage;
 +		extern volatile uint32_t armcpu_boot_mpidr;
 +		boot_progress_value("ready", armcpu_gic_ready);
 +		boot_progress_value("tint", armcpu_timer_interrupts);
@@ -62,10 +58,6 @@ diff --git a/bsd/net/dlil.c b/bsd/net/dlil.c
 +		boot_progress_value("dtcfg", armdt_platform_configured);
 +		boot_progress_value("dtnubs", armdt_platform_device_count);
 +		boot_progress_value("dtcpus", armdt_platform_cpu_count);
-+		boot_progress_value("aprobe", armdt_probe_called);
-+		boot_progress_value("astart", armdt_start_called);
-+		boot_progress_value("aenter", armdt_configure_entered);
-+		boot_progress_value("afail", armdt_fail_stage);
 +		boot_progress_value("iokroot", tb9707f_iokit_rootname);
 +		boot_progress_value("iokdt", tb9707f_iokit_dttop);
 +		boot_progress_value("pehead", (uint64_t)(uintptr_t)PE_state.deviceTreeHead);

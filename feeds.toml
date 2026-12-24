@@ -19,4 +19,5 @@ commit = "166235ec2480ff0992627b7aafa15c65ce6b4efa"
 name = "ShengUfs"
 kind = "driver"
 git = "https://github.com/FFT-infra/NativeUfs-alioth"
-commit = "ab5405905a1892da03a9a53e0fa3dcd255d04055"
+commit = "9a1f75bec3d8937736eecd96cbef19cc81265f24"
+

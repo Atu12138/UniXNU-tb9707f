@@ -32,7 +32,7 @@ kit = "tb9707f"
 include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot",
            # CONTROL: VerifiedRoot only, so the kernel links without NativeUfsBlock.
            "VerifiedRoot", "ShengUfs",
-           "VirtioMmioBlock", "RamBlock", "AppleKeyStoreState"]
+           "VirtioMmioBlock", "RamBlock", "AppleKeyStoreState", "GopFramebuffer", "ShengHidInput", "ArmSmmu4K", "AdrenoPM4", "AdrenoFirmware"]
 
 [ipsw]
 # The donor image. These values are the ones every published SM8250 port on this OS
@@ -117,10 +117,15 @@ archives = [
   # bsd_init: measured 2026-11-20, with NATIVE_UFS off the image reaches
   # "bsd_init: calling setconf" and stops there because there is no IOMedia provider to mount.
   "component:ShengUfs",
-  "build-ufs-bindings.py 0xfffffff006add1f8",
+  # "build-ufs-bindings.py 0xfffffff006add1f8",
   "component:VirtioMmioBlock",
   "component:RamBlock",
+  "build-virtio-mmio-bindings.py --component RamBlock --directory build/ram-block",
+  "build-virtio-mmio-bindings.py --component VirtioMmioBlock",
   "component:AppleKeyStoreState",
+  "component:ShengHidInput",
+  "build-adreno650.py",
+  "build-gop-legacy-display.py",
   # Boot progress comes last: it is the text channel the storage stage needs to be debuggable,
   # and the kernel script only accepts it once the UFS and owner-root switches are on.
   "build-boot-progress.py",
@@ -199,14 +204,33 @@ base = 0x0
 kernel_offset = 0x8000
 ramdisk_offset = 0x1000000
 tags_offset = 0x100
+dtb_offset = 0x6000000
 pagesize = 4096
+ramdisk_compression = "uefi-chunks"
 
 [payload]
+trust_cache_sha256 = ["d38235671699d89b4ab8ae29a3ac83e8039603a7fcef18a3cf2997b24a3e2c1b", "375ee22a3490a76e7c5cefba9dd635f9d6ace19362f49779f720bfb9e2d7a367", "56b5bc79485f3bb2df780714d54f098439abd6e006943560847281bafa597a86",
+  "48a2c66e8823543dc4454969beb7acd118291290cc3d6ba7a252fa8cb9bcb6e0",
+  "9b6f60929149392e942a818bfb010f9f06ee3f531fb7bbbc9fe30fca969c1386",
+  "87d9d508ce8c4079491eb493c374223ea92d9c45f3d7b18e325874192866599c",
+  "db8ff22062e6e08e130efe65d6195f769f83021bf2a249893b1f8e6647f8f58b",
+  "48054be5ccba6b1f015aadd050f834b572f5bc0e8030499a671f2dc41f0c5047",
+  "4b3e3a4d6fc6c82c41c5f9a88ccf04c2064aa702c3672ead6bd4f5bc047d736a",
+  "d6f915abf11ecb88409ed3b77d0c161a2982e0c36c84f218a2085bbef06923fc",
+  "18a2358edccfb5256ce3cd201d9077c898bdafd139ec08c1705bfadd67c5c846",
+  "bd39ca4c0eb84635283e4d98f9d8faddd024c4974e564a26229cd4b5c450a8b7",
+  "079b4a7b540b8e6262e6de308e9626001dc187d4c6d074358adb31f26fdb0a1c",
+  "ba3386e689d1ec0f42da1adc97cd62821119e5625556e9ec88455b13c85ecfdd",
+  "173d0f2d4045eeb0173807336357463bc67bad99b7996cc05e1c163c00136eb8",
+  "7ede21861e47ef1560d0d29342e9947bd68335c4cc86af6d78508e97c903b286", "30dc3295c0169d32e940a974334ab496831352217dd682d0a2a1eb8f44316bd4",
+  "64804a95754344b36e5d4d0797c5325a55cc7095b9cfc575b99bc6b8ac9b189b",
+  "4a76bbc55a149884c0ee22fbd4d7e61f2b8f9b7ae5aac1e198b6a6868dea288c",
+  "c0ea668005d9cb7403d425629200f2df93214711801c3b3582c1d965902419d2", "b64691331657abd33942a8746d5f769e3c2c6d83b229b982b361969ee8c1196d", "b09ff307393a92a6b6753cf74bb0ecf3c9be31d8d5177a488e4bcc75751c2090", "1cffade540f66e199fac9f15cc6190f3d817655b5db2839f247e404549cad1d9", "f6881de9067589bd78632d15c48355924708b2ffbef1b937e853c3002a273c50", "862dcc847741ef6ea92240ee1074a76c214983252849a1355e3a678b04961944", "8374b89423b45e356d282aaf82f7a467ec83031908d803af295418da7f5f3e26", "aea9b46e465abe4edd1445ace7824f5033a4f248bbcee7f7cded967015a2802c", "6a6dfc6054d75e2f3678319ee161a23a45a4a0d6ca6f3ef97acc3282c5c8f3ab", "5cfb7671278d804528ae5fd5756f59ce4d7343872baf53cb77173628b5885da9", "dd7f8bc83673050d537af7236e7fba03911fb7536ddedccae018c68f363ba907", "125af23bfbf8bb613e193cb7809e74447d1eb7d48f0faa674bc33fb18c3b1eac", "0e943b3dd2e3bcf2c0d2d108ba3983fc640a5dd52fb8afec3b512ce1f2bd8b91", "dbf62e4d01a92dd2b1b32d39f2f468f40ef2e5ccb6ef011b4d4b06ac81cb48e9", "3f9f5713ab356876e63bd061dd49763930a7edad14ccd21e9269350f3fcbea9a", "d877aa3341da664f5561c5ef58e31eb8cb5f476f719a159ccb12e777408b8ee9", "508f5fcb0c95e7e13e372b7c3e23267668f4f94f940023c5a6f714b7fd636d5a", "0c108780f855f057f238ecc2e65908a0da6203ebf60c69aec43fdbb80be01b10", "5fc1d60a7af3813a0dd0598266f604747a574b0ce21b6a760fe10c4160cff96e", "bba694aca4253eff818b0f7234f9b2b1e861728b1d6dc3486ed674688f9e28bd", "190491d646b603e4d6d94fd02f12303293f8b2155f5ad2996ebfb948b4c21317", "ea3b08a57073a4d7fb5a32adc3389199fb1f6a16f686b247a0160647ccf23aba", "5f4d31ab47aec8bf61506ac88108915fa8dbb1dff4dca6388d80104662771f2a", "87f94092e2273a811014f7d3429b7a14b846a819c79cb433d9a0a6a04e768790", "1c199a67a869147b2f840a1724c0f97d630830a1ae78b59e3f7e714cb25ff1f3", "0887cd5fe88b06d145ed202c799cf31527bc80b4bad8793179739c7c487db8d8", "7a09acaaf1a0fec01e16fa1b08ee0604f3c2e88f6a227bacc86619a7284da48d", "f46bb8d06e2be335305bd8b805cfba1a10118cc9bd57faff01e742871733598c", "8b38db9ce311ad2d3da844d0989831cb23e2ec20a4f7f55daf10cc44e7874113", "8708c16598a3c9473523dd9ee21309ba3189ab32a2133226ae5a39942a960bb3", "c3ca6d851cba5d3bfc34f9047c39578f030076b8aece4272f6c5eb6714667b1c", "3876a4eb375133c021a56d941b6e39b255feddc9fb89a572b33ff3bcb8ee88ed", "e5cf6f1426370dc65af72c919140d14de50a41c20e21b5a568914912b5be8555", "d5752a07512d9655c33e359b9af9c1acbd12d56707a6a4537880bbb2e35caa88", "ea20f6769a535d657595c2a0c2ff58daf808242ffac1612a889a0f8f8209f143", "a320d213e139f1e03097aa2af3eb180f8da7c788b6b9ace2c511ae8eb8efa04a", "bd2fcfef715c9fdea19b648070548a85dc98b3867f5642bea1be4a4e2f6185bb", "7a61af0099a20840cab3e44964963ac631968bfbf1bd533b076d604212864f20", "2044d97aec36627da09a52195b463052a3569856beeba33a3356310b79f7cde4", "688af7985222fbfc9283c7ac8764430f070470723211696a27908f78303aa88a", "44d1d3fc00294b5c32431526944f48af63faaf7261155b75145cb3cdae6b0db6", "623620a73fc6ea1c590e0d00f0fd326b773f4ee7e250f70dec2f2e4657700b8b"]
 volume = "TB9707FESP"
 # boot_a and boot_b are each 100663296 bytes (96 MiB) on this unit. The boot image is the
 # shim plus the compressed firmware volume, then the payload, then the appended device tree,
-# so 90 MiB leaves room for those around the payload and stays under the partition.
-size_mib = 90
+# 94 MiB decoded with SLPI. Verify compressed boot image fits 96 MiB before flashing.
+size_mib = 112
 loader = "firmware"
 title = "Boot"
 # The range the ADT hands XNU, not the tablet's total RAM. This unit reports three banks in
@@ -214,7 +238,7 @@ title = "Boot"
 # tree describes): 0x80000000+0x39900000, 0xc0000000+0x140000000 and 0x200000000+0x180000000.
 # The last two are contiguous, so the handoff gets 0xc0000000 + 0x2c0000000 = 11 GiB, and the
 # 964.5 MiB below it stays with the firmware. See dts/tb9707f.dts.
-dram_size = "0x2c0000000"
+dram_size = "0x1c0000000"
 # Entry probe. The panel is the only channel this board has before its own display driver
 # exists, and the kernel cannot draw before its video console does, so scripts/patch-xnu-entry-probe.py
 # reports the early stages as 1/16th bands under DarwinBoot's green bar: blue at the kernel entry
@@ -225,7 +249,7 @@ dram_size = "0x2c0000000"
 # call to entry_probe_reset_after inside entry_probe_reset_in, then resets. A unit that reboots
 # by itself after that delay reached the call; a unit that stays put did not. The panic screen
 # shares the same zero padding, so only one of the two is selected at a time.
-panic_screen = false
+panic_screen = true
 skip_setup_tool = "scripts/seed-data-skip-setup.py"
 timeout = 3
 # Stage-1 command line: verbose, to the GENI serial console at 0xa90000 that the stock
@@ -245,26 +269,53 @@ timeout = 3
 # kernel does not have to be rebuilt when the candidate changes.
 kernel_args = [
   "-v",
-  "keepsyms=1",
+  "debug=0x14e",
+  # Development: relaxed system-wide launch constraints for WebKit on 21H461.
+  "no-lc=1",
   # Storage stage. native-ufs-probe=7 is the read-only SMMU survey and its start returns false,
   # which is what the panel after it looks like: the boot goes on to bsd_init and stops at setconf
   # with no root device. This asks for the real thing -- controller bring-up, root layout from the
   # GPT, and the OS/SystemOS windows published as block devices for IOFindBSDRoot.
+  # Read-only UFS GCC + controller register inspection (zero risk, never hangs):
   "native-ufs-root=1",
   # offline-apfs-load=1: gates native_apfs_load_probe() in bsd_init.c (DEVELOPMENT). Without it
   # the probe returns before OSKextLoadKextWithIdentifier("com.apple.filesystems.apfs"), so the
   # apfs vfs is never registered by the probe path. Same key alioth sets (ref/alioth/board.toml:425).
   "offline-apfs-load=1",
+  "offline-mobile-graphics-load=1",
+  "offline-mobile-graphics-client=1",
+  "offline-legacy-register=1",
+  "offline-legacy-gop=1",
+  "offline-legacy-unit-scale=2",
+  "offline-legacy-pm=1",
+  "offline-legacy-validate=1",
+  "offline-legacy-transfer=1",
+  "offline-legacy-retire=1",
+  "banner=0",
+  "offline-legacy-phase=4",
+  "aks=1",
+  "offline-key-events=1",
+  "offline-hid-input=1",
+  "offline-hid-home=1",
+  "-apfs_shared_datavolume",
+  "kt_fixed_zones=120",
+  "-no_slto_panic",
+  "disable-watchdogd=1",
   # The SMMU stream the UFS host is behind. NativeUfs defaults to 0x60, which is the sheng
   # board's SM8550 value; alioth's record states that SM8250 routes the UFS host through 0x0e0
   # and 0x4e0, and this board is the same SoC, so the same pair is passed here. The stream ids
   # come from that other SM8250 port, not from this tablet's own ADT or GPT.
-  "native-ufs-stream=0xe0",
-  "native-ufs-stream2=0x4e0",
+  "native-ufs-stream=224",
+  "panic_on_crash_disabled=1",
+  "sched_preemption_disable_debug_mode=0",
+  "interrupt-masked-debug-mode=0",
+  "validation_disables=0x11040",
+  # "native-ufs-stream2=0x4e0",
   # The root image lives in the last 24 GiB of userdata, not at its first block, so Android's
   # filesystem in the same partition is left alone. This is the absolute LBA where it starts:
   # 0x351007b = 55642107, the first_lba of the [userdata] carve-out below.
-  "native-ufs-root-first=0x2235328",
+  # Direct userdata flash (offset 0 of GPT userdata partition) for initial bring-up:
+  # "native-ufs-root-first=0x2235328",
   # Bring-up shortcut: this kernel has no owner-signed root manifest, so the driver's window
   # validation refuses every window at the identity phase and nothing is ever published. With
   # this argument the windows are published without it. Recorded in porting.toml as a shortcut;
@@ -280,14 +331,39 @@ kernel_args = [
   # SMP stage: alioth boots eight cores on this SoC with these four arguments. The DTS
   # already matches alioth (unixnu,cluster-type E on cpu0-3, P on cpu4-7); these make the
   # parsed topology actually run as eight cores.
-  "sheng-smp=1",
-  "armcpu-spi-ipi=1",
-  "armcpu-self-ipi=1",
-  "armcpu-diagnostics=1",
-  "cpus=4",
+  # Stage 2 bring-up: single-core first (same as Lenovo SM8250 j716f) to isolate UFS/APFS/launchd from SMP.
+  # "sheng-smp=1",
+  "armcpu-self-ipi=1", "armcpu-edge=1",
+  # "armcpu-diagnostics=1",
+  "smp=1",
+  "cpus=8",
+  "touch=4",
+  "touch-hid=1",
+  "alioth-gpu=12",
+  "alioth-gpu-zap=1",
+  # "tu-debug=noubwc,nolrz",
+  "tu-autotune=4",
+  # "noidle=1", # b148: allow ARM64 WFI idle on 8 cores
+  "gpu-addon=1",
+  "appsync=1",
+  # NativeUfs-alioth requires the sheng prefix. This target has no cached write implementation.
+  "sheng-data-persist=2", "data-fua=1",
+  "metal-archive-fallback=1",
+  "vsync=120",
+  "vsync-fixed=1",
+  "fb-bgra=1",
+  "qcom-usb-debug=1",
+  "qcom-usb-ctl=1",
+  "dpu-scanout=2",
+  "legacy-hw-color=1",
+  "pmgr=2",
+  "cpufreq=3",
+  "bluetooth=1",
+  # "fb-gpu=1",
+  # auto-home handled by remote.py
   # startup_debug makes kernel_startup_initialize_upto print every initializer it is about to
   # call, with its address: the last line on the panel then names the function that stalls.
-  "startup_debug=1",
+  # "startup_debug=1",
 ]
 
 # The entry probe answered what it could: green, blue and magenta bands together mean the
@@ -337,7 +413,7 @@ packed_data_ramdisk = true
 # times in the SystemOS window. With the OS window as root, dyld reaches userland, fails to find
 # /usr/lib/libSystem.B.dylib or any cache, writes
 # "tried: '/usr/lib/libSystem.B.dylib' (no such file, no dyld cache)", and aborts.
-root_match_volume_uuid = "8846FE78-2910-4297-AF97-D59BB6F8FC16"
+root_match_volume_uuid = "04769D26-2CA0-4825-B443-E2E5F88300F2"
 
 # AMFI waits for a PMGR to publish the platform's power state before it will authenticate the
 # root volume. This board has neither an Apple PMGR nor the sheng PMGR stand-in component
@@ -349,3 +425,11 @@ root_match_volume_uuid = "8846FE78-2910-4297-AF97-D59BB6F8FC16"
 # is also the path with no SEP behind it.
 [adt.defaults.u32]
 vmm-present = 1
+
+# Y700 BGRX 8-bit scanout; web tile compatibility test.
+[adt.product.string]
+artwork-display-gamut = "sRGB"
+
+# Bluetooth MAC published where MobileGestalt reads it (same as sheng's board does at runtime).
+[adt.chosen.bytes]
+mac-address-bluetooth0 = "0ADD7C2B6A3D"

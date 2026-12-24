@@ -92,7 +92,7 @@ def check_board(board):
 # /memory reg is <addr-hi addr-lo size-hi size-lo>, so an 11 GiB size appears as two cells and
 # never as the literal "0x2c0000000". The expected sequence is the four cells with whitespace
 # removed, which is what the file contains verbatim.
-EXPECTED_HANDOFF_CELLS = '00xc00000000x20xc0000000'
+EXPECTED_HANDOFF_CELLS = '00xc00000000x10xc0000000'
 EXPECTED_SPLASH = ('0x9c000000', '0x2300000')
 
 

@@ -1,0 +1,144 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -1188,6 +1188,8 @@
+  *		activators should not be given the opportunity to attempt
+  *		to activate the image.
+  */
++static void native_appsync_note_exec(vnode_t vp, int ok);
++
+ static int
+ exec_mach_imgact(struct image_params *imgp)
+ {
+@@ -1346,6 +1348,7 @@
+ 	 * Actually load the image file we previously decided to load.
+ 	 */
+ 	boot_progress_process_stage(proc_getpid(p),p->p_name,"exec load_machfile enter");
++	native_appsync_note_exec(imgp->ip_vp, 0);
+ 	lret = load_machfile(imgp, mach_header, thread, &map, &load_result);
+ 	boot_progress_process_stage(proc_getpid(p),p->p_name,"exec load_machfile returned");
+ 	if (lret != LOAD_SUCCESS) {
+@@ -1399,6 +1402,8 @@
+ 		}
+ 	}
+ 
++	native_appsync_note_exec(imgp->ip_vp, 1);
++
+ 	/*
+ 	 * ERROR RECOVERY
+ 	 *
+@@ -7246,6 +7251,68 @@
+ volatile int native_gpu_addon3_status = -1;
+ volatile int native_gpu_addon4_stage = 0;
+ volatile int native_gpu_addon4_status = -1;
++/* b430 diagnostics: AppSync runtime mount state and exec counters, read by the
++ * USB debug heartbeat (Y700TouchProbe.cpp qcomUsbThread) over qcom_usb_debug_write. */
++volatile int native_appsync_enabled = -1;
++volatile int native_appsync_lib_stage = 0;
++volatile int native_appsync_lib_status = -1;
++volatile int native_appsync_exec_stage = 0;
++volatile int native_appsync_exec_status = -1;
++volatile int native_appsync_helper_stage = 0;
++volatile int native_appsync_helper_status = -1;
++volatile int native_appsync_sb_stage = 0;
++volatile int native_appsync_sb_status = -1;
++volatile int native_appsync_exec_count[8];
++volatile int native_appsync_sh_count[2];
++volatile int native_appsync_exec_trace_head = 0;
++char native_appsync_exec_trace[128][32];
++static void
++native_appsync_note_exec(vnode_t vp, int ok)
++{
++	char *path;
++	int len = MAXPATHLEN;
++	int slot = -1;
++	if (vp == NULLVP) {
++		return;
++	}
++	path = kalloc_data(MAXPATHLEN, Z_WAITOK);
++	if (path == NULL) {
++		return;
++	}
++	if (vn_getpath(vp, path, &len) == 0) {
++		const char *base = strrchr(path, '/');
++		base = base ? base + 1 : path;
++		if (!strcmp(base, "unixnu-appinst")) {
++			slot = 0;
++		} else if (!strcmp(base, "installd")) {
++			slot = 2;
++		} else if (!strcmp(base, "SpringBoard")) {
++			slot = 4;
++		} else if (!strcmp(base, "com.apple.MobileInstallationHelperService")) {
++			slot = 6;
++		}
++		if (slot >= 0) {
++			__atomic_add_fetch(&native_appsync_exec_count[slot], 1, __ATOMIC_RELAXED);
++			if (ok) {
++				__atomic_add_fetch(&native_appsync_exec_count[slot + 1], 1, __ATOMIC_RELAXED);
++			}
++		}
++		if (!strcmp(base, "sh")) {
++			__atomic_add_fetch(&native_appsync_sh_count[0], 1, __ATOMIC_RELAXED);
++			if (ok) {
++				__atomic_add_fetch(&native_appsync_sh_count[1], 1, __ATOMIC_RELAXED);
++			}
++		}
++		{
++			mount_t mp = vnode_mount(vp);
++			const char *ft = mp ? vfs_statfs(mp)->f_fstypename : "?";
++			int idx = __atomic_fetch_add(&native_appsync_exec_trace_head, 1, __ATOMIC_RELAXED) % 128;
++			snprintf(native_appsync_exec_trace[idx], sizeof(native_appsync_exec_trace[idx]), "%c%.13s@%.5s",
++			    ok ? '+' : '-', base, ft);
++		}
++	}
++	kfree_data(path, MAXPATHLEN);
++}
+ static void
+ native_gpu_addon_mount(proc_t p, user_addr_t scratch, user_addr_t offset, const char *source, size_t source_size,
+     const char *point, size_t point_size, const char *visible, const char *own, volatile int *stage, volatile int *status)
+@@ -7708,6 +7775,45 @@
+ 	native_gpu_addon_mount(p, scratch, 0xa00, audio_source, sizeof(audio_source), audio_point, sizeof(audio_point),
+ 	    "/System/Library/Audio/Plug-Ins/HAL/BuiltinAudioPlugin.driver", "/System/Library/Audio/Plug-Ins/HAL/ShengAudio.driver/Info.plist",
+ 	    &native_gpu_addon4_stage, &native_gpu_addon4_status);
++	/* AppSync uses owner-signed copies at the original service paths. Mount
++	 * the adapter first so a missing library cannot hide a system executable. */
++	uint32_t appsync_enabled = 0;
++	PE_parse_boot_argn("appsync", &appsync_enabled, sizeof(appsync_enabled));
++	native_appsync_enabled = (int)appsync_enabled;
++	if (appsync_enabled == 1) {
++		static const char as_lib_source[] = "/private/var/ngpu/appsync/lib", as_lib_point[] = "/usr/lib";
++		native_gpu_addon_mount(p, scratch, 0xc00, as_lib_source, sizeof(as_lib_source),
++		    as_lib_point, sizeof(as_lib_point), "/usr/lib/dyld", "/usr/lib/UniXNUAppSync.dylib",
++		    &native_appsync_lib_stage, &native_appsync_lib_status);
++		if (native_appsync_lib_stage == 5 && !native_appsync_lib_status) {
++			static const char as_exec_source[] = "/private/var/ngpu/appsync/libexec", as_exec_point[] = "/usr/libexec";
++			static const char as_helper_source[] = "/private/var/ngpu/appsync/helper";
++			static const char as_helper_point[] = "/System/Library/PrivateFrameworks/MobileInstallation.framework/XPCServices/"
++			    "com.apple.MobileInstallationHelperService.xpc";
++			/* Above SpringBoard.app, not on it: LaunchServices refuses a mount root as a bundle, and SpringBoard aborts without its record. */
++			static const char as_sb_source[] = "/private/var/ngpu/appsync/coreservices";
++			static const char as_sb_point[] = "/System/Library/CoreServices";
++			native_gpu_addon_mount(p, scratch, 0xc00, as_exec_source, sizeof(as_exec_source),
++			    as_exec_point, sizeof(as_exec_point), "/usr/libexec/launchd_cache_loader", "/usr/libexec/unixnu-appinst",
++			    &native_appsync_exec_stage, &native_appsync_exec_status);
++			native_gpu_addon_mount(p, scratch, 0xc00, as_helper_source, sizeof(as_helper_source),
++			    as_helper_point, sizeof(as_helper_point),
++			    "/System/Library/PrivateFrameworks/MobileInstallation.framework/XPCServices/"
++			    "com.apple.MobileInstallationHelperService.xpc/Info.plist",
++			    "/System/Library/PrivateFrameworks/MobileInstallation.framework/XPCServices/"
++			    "com.apple.MobileInstallationHelperService.xpc/UniXNUAppSync.runtime",
++			    &native_appsync_helper_stage, &native_appsync_helper_status);
++			native_gpu_addon_mount(p, scratch, 0xc00, as_sb_source, sizeof(as_sb_source),
++			    as_sb_point, sizeof(as_sb_point), "/System/Library/CoreServices/SystemVersion.plist",
++			    "/System/Library/CoreServices/SpringBoard.app/UniXNUAppSync.runtime",
++			    &native_appsync_sb_stage, &native_appsync_sb_status);
++			printf("[appsync-runtime] installd=%d/%d helper=%d/%d SpringBoard=%d/%d\n",
++			    (int)native_appsync_exec_stage, (int)native_appsync_exec_status,
++			    (int)native_appsync_helper_stage, (int)native_appsync_helper_status,
++			    (int)native_appsync_sb_stage, (int)native_appsync_sb_status);
++		}
++		printf("[appsync-runtime] library=%d/%d\n", (int)native_appsync_lib_stage, (int)native_appsync_lib_status);
++	}
+ 	native_cryptex_os_view(p, scratch);
+ 	native_gestalt_cache_drop(p, scratch);
+ 	native_ls_store_drop(p, scratch);

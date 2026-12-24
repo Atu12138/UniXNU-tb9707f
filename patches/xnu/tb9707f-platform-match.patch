@@ -16,11 +16,13 @@ score, and IOPanicPlatform keeps the lowest score.
 diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
 --- a/iokit/KernelConfigTables.cpp
 +++ b/iokit/KernelConfigTables.cpp
-@@ -45,7 +45,6 @@
+@@ -45,7 +45,7 @@
      "   {"
      "     'IOClass'         = ArmDTPlatform;"
      "     'IOProviderClass' = IOPlatformExpertDevice;"
 -    "     'IONameMatch'     = 'device-tree';"
-     "     'IOProbeScore'    = 5000:32;"
+-    "     'IOProbeScore'    = 5000:32;"
++    "     'IONameMatch'     = ('device-tree', 'J120AP', 'lenovo,tb9707f', 'qcom,sm8250', 'xiaomi,sheng');"
++    "     'IOProbeScore'    = 20000:32;"
      "   },"
      "   {"

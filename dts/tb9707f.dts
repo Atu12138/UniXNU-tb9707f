@@ -37,9 +37,11 @@
     //
     // So XNU is handed the 11 GiB above the firmware's bank, and the 964.5 MiB below it stays
     // with the firmware. payload.dram_size states the same 11 GiB.
+    // 8 GiB SKU (Lenovo TB-9707F, MemTotal ~7.85 GB): bank 2 is 0xc0000000 + 0x1c0000000 (7 GiB),
+    // matching Mu-Silicium Resources/DTBs/9707f.dts.
     memory@c0000000 {
         device_type = "memory";
-        reg = <0 0xc0000000 0x2 0xc0000000>;
+        reg = <0 0xc0000000 0x1 0xc0000000>;
     };
 
     reserved-memory {
@@ -55,6 +57,19 @@
             reg = <0 0x9c000000 0 0x2300000>;
             label = "cont_splash_region";
         };
+    };
+    // Bluetooth controller node (H4 UART transport). bluetoothd reads transport-encoding and
+    // transport-speed, plus local-mac-address, from the device tree / IOService named "bluetooth";
+    // MobileGestalt reads /chosen/mac-address-bluetooth0.
+    bluetooth {
+        unixnu,adt-name = "bluetooth";
+        compatible = "bluetooth,n88";
+        device_type = "bluetooth";
+        status = "okay";
+		transport = <1>;
+        transport-encoding = <1>;
+        transport-speed = <3200000>;
+        local-mac-address = [0A DD 7C 2B 6A 3D];
     };
 };
 
@@ -91,9 +106,9 @@
 // GPU stays disabled until a component with A650 scope is selected and this board's GPU
 // power policy, ZAP firmware and reserved memory are inputs. Adreno650 exists only as a
 // board fork (alioth's), not as a catalog component.
-// &gpu  { status = "okay"; };
-// &gmu  { status = "okay"; };
-// &gpu_smmu { status = "okay"; };
+&gpu  { status = "okay"; };
+&gmu  { status = "okay"; };
+&gpu_smmu { status = "okay"; };
 
 // QUPv3 wrapper 0 stays disabled until the touch controller's serial engine, clocks and
 // pins are identified from this board's stock DTS.

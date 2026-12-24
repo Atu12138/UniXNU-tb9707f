@@ -18,3 +18,12 @@ tb9707f-kextbootstrap-markers.patch
 # tb9707f-sync-matching.patch
 tb9707f-dtpe-markers.patch
 # tb9707f-sync-wait.patch
+tb9707f-secondary-start.patch
+tb9707f-web-lifecycle.patch
+tb9707f-clock-floor.patch
+zzyd-sheng-audio-addon-mount.patch
+zzye-tb9707f-appsync-user-trust.patch
+zzyf-tb9707f-appsync-runtime.patch
+zzyg-tb9707f-diag-sysctl.patch
+zzyh-tb9707f-qbt-bluetool.patch
+zzyi-tb9707f-btd-exit-log.patch

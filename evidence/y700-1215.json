@@ -1,0 +1,19 @@
+{
+  "command": "bash stable.sh",
+  "host": "Intel Mac",
+  "sha256": {
+    "stable.sh": "4008703624f421fa785550d16da82df6e9db5355d29ceccca2f4dfcf29ba98ae",
+    "boot-stable.img": "cb37e8db02157cb2248393b58a4fd72ac269e530d7b8772985269aaa5e341b79",
+    "UniXNU-tb9707f/board.toml": "3492b6ef3bb2885af12323c0d63e8267d4f169a8147fddb64a2f4343e43e47ad",
+    "UniXNU-tb9707f/package/Y700TouchProbe.cpp": "9db93a7308c65ea49d6f8243b7e957ab4a99aee1940220a9f35e4e6a2dfea243",
+    "UniXNU-tb9707f/package/HidInputProbe.cpp": "e7e09052089b55361337c6cbef310f2aed5e35dc5b9ae8864c47f18991724038",
+    "data-seed-21H461.dbr": "6ea63e6eb70cb807eedc66630acda17c3945e82a2ac84b2a711d134f64583d11",
+    "UniXNU/out/feeds/NativeUfs-alioth-9905ae5c/RootLayout.h": "de8f287965004ab7382a9ab872cf412b67ef32c0b5724f839216fd55425f2506"
+  },
+  "observations": {
+    "storage": "On the 128 GiB TB-9707F only, the Windows dual-boot GPT backup places unixnu at LBA 20207360..30693370. Driver NativeUfs-alioth 9a1f75b parses sheng-data-persist. Use sheng-data-persist=2 and data-fua=1 together. The cached write stub returns failure. On 2026-12-15 the dedicated window starting at 29644770 (786457 4K blocks) was verified zero before first provisioning. No data-reset argument. Image 66bf793e2320fbdd85dbff890e638c55d687b9372eb89863baf1b1946a26bf85 resumed the overlay twice with zero reported store errors.",
+    "display": "2026-12-15, TB-9707F 128 GiB, iPadOS 21H461, GOP. First sampled accepted swap count >=10 occurred at 269.1s on initial population, then 177.7s and 179.4s on the same image with Data retained (Windows fua.txt, warm1.txt, warm2.txt). This measures rendering, not interaction or unlock.",
+    "input": "2026-12-15, same 66bf793e GPU/GOP test image. HID Home press and release returned 0 and touch-start count stayed zero during both timed reboots. No claim about the visible screen.",
+    "diagnostics": "2026-12-15 UniXNU 7b12379 plus local changes, board 7cabd66 plus local changes. The stack and lsprobe2 traces identified SpringBoard waiting in LSCopyServerStore and lsd waiting for database seeding. Rebuild with bash stable.sh from the Mac project root using RamBlock 00a6e5d and the cached 21H461 kernelcache. The stable image retains bounded counters only. See evidence/y700-1215.json for source hashes and device observations."
+  }
+}

@@ -56,6 +56,13 @@ def rewrite(arguments, source, obj, extra):
             # The recorded command passes it as two arguments; keeping the split form would
             # redefine the macro the line above adds.
             index += 1
+        elif argument == '-Xclang' and index + 1 < len(arguments):
+            nxt = arguments[index + 1]
+            if nxt.startswith('-W') and not nxt.startswith('-Werror'):
+                pass
+            else:
+                command += [argument, nxt]
+            index += 1
         elif argument.startswith('-W') and argument.startswith('-Werror'):
             command.append(argument)
         elif argument.startswith('-W'):
@@ -74,5 +81,25 @@ subprocess.run(command, cwd=record['directory'], check=True, timeout=180)
 
 archive = OUT / 'libBootProgress.a'
 archive.unlink(missing_ok=True)
-subprocess.run(['xcrun', 'ar', 'rcs', str(archive), str(obj)], check=True, timeout=60)
+policy_source = ROOT / 'kits/tb9707f/BootWatchdogPolicy.c'
+policy_obj = OUT / 'BootWatchdogPolicy.o'
+policy_record = json.loads((ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/kern_exec.o.json').read_text().strip().rstrip(','))
+policy_command = []
+policy_args = policy_record['arguments']
+pj = 0
+while pj < len(policy_args):
+    parg = policy_args[pj]
+    if parg == policy_record['file']:
+        policy_command.append(str(policy_source))
+    elif parg in ('-o', '-MF', '-MT', '-MJ'):
+        if parg == '-o': policy_command += ['-o', str(policy_obj)]
+        pj += 1
+    elif parg == '-Xclang' and pj + 1 < len(policy_args) and policy_args[pj+1].startswith('-W'):
+        pj += 1
+    elif not parg.startswith('-W'):
+        policy_command.append(parg)
+    pj += 1
+policy_command += ['-mgeneral-regs-only', '-Wno-unused-parameter']
+subprocess.run(policy_command, cwd=policy_record['directory'], check=True, timeout=90)
+subprocess.run(['xcrun', 'ar', 'rcs', str(archive), str(obj), str(policy_obj)], check=True, timeout=60)
 print(f'PASS: libBootProgress.a from {source.relative_to(ROOT)} ({archive.stat().st_size} bytes)')

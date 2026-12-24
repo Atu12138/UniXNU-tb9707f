@@ -1,0 +1,346 @@
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -114,6 +114,54 @@
+ 	 */
+ 	b		EXT(reset_vector)
+ 
++
++Ltrace1:
++
++    mrs x9, MPIDR_EL1
++    ubfx x9, x9, #8, #3
++    adrp x10, EXT(y130_stage)@page
++    add x10, x10, EXT(y130_stage)@pageoff
++    mov w11, #1
++    str w11, [x10, x9, lsl #2]
++    dsb sy
++	msr		OSLAR_EL1, xzr
++	b Lresume1
++
++Ltrace2:
++
++    mrs x9, MPIDR_EL1
++    ubfx x9, x9, #8, #3
++    adrp x10, EXT(y130_stage)@page
++    add x10, x10, EXT(y130_stage)@pageoff
++    mov w11, #2
++    str w11, [x10, x9, lsl #2]
++    dsb sy
++	ldr		x1, [x19, CPU_DATA_ENTRIES]
++	b Lresume2
++
++Ltrace3:
++
++    mrs x9, MPIDR_EL1
++    ubfx x9, x9, #8, #3
++    adrp x10, EXT(y130_stage)@page
++    add x10, x10, EXT(y130_stage)@pageoff
++    mov w11, #3
++    str w11, [x10, x9, lsl #2]
++    dsb sy
++	ldr		x0, [x21, CPU_RESET_HANDLER]
++	b Lresume3
++
++Ltrace4:
++
++    mrs x9, MPIDR_EL1
++    ubfx x9, x9, #8, #3
++    adrp x10, EXT(y130_stage)@page
++    add x10, x10, EXT(y130_stage)@pageoff
++    mov w11, #4
++    str w11, [x10, x9, lsl #2]
++    dsb sy
++	blr		x0
++	b Lresume4
+ 	/* EL1 SP1: These vectors trap errors during early startup on non-boot CPUs. */
+ 	.align	9
+ 	b		.
+@@ -129,7 +177,9 @@
+ LEXT(reset_vector)
+ 	// Preserve x0 for start_first_cpu, if called
+ 	// Unlock the core for debugging
+-	msr		OSLAR_EL1, xzr
++	b Ltrace1
++Lresume1:
++
+ 	msr		DAIFSet, #(DAIFSC_ALL)				// Disable all interrupts
+ 
+ #if !(defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR))
+@@ -150,7 +200,9 @@
+ #else
+ 	and		x0, x15, #0xFF						// CPU number is in MPIDR Affinity Level 0
+ #endif
+-	ldr		x1, [x19, CPU_DATA_ENTRIES]			// Load start of data entries
++	b Ltrace2
++Lresume2:
++			// Load start of data entries
+ 	add		x3, x1, MAX_CPUS * 16				// end addr of data entries = start + (16 * MAX_CPUS)
+ Lcheck_cpu_data_entry:
+ 	ldr		x21, [x1, CPU_DATA_PADDR]			// Load physical CPU data address
+@@ -168,7 +220,9 @@
+ 
+ 	adrp	x20, EXT(const_boot_args)@page
+ 	add		x20, x20, EXT(const_boot_args)@pageoff
+-	ldr		x0, [x21, CPU_RESET_HANDLER]		// Call CPU reset handler
++	b Ltrace3
++Lresume3:
++		// Call CPU reset handler
+ 	cbz		x0, Lskip_cpu_reset_handler
+ 
+ 	// Validate that our handler is one of the two expected handlers
+@@ -195,7 +249,9 @@
+ 	msr		TPIDR_EL1, x13
+ #endif /* __ARM_KERNEL_PROTECT__ */
+ 
+-	blr		x0
++	b Ltrace4
++Lresume4:
++
+ Lskip_cpu_reset_handler:
+ 	b		.									// Hang if the handler is NULL or returns
+ 
+@@ -293,6 +349,14 @@
+ 	.align 2
+ 	.globl EXT(start_cpu)
+ LEXT(start_cpu)
++
++    mrs x9, MPIDR_EL1
++    ubfx x9, x9, #8, #3
++    adrp x10, EXT(y130_stage)@page
++    add x10, x10, EXT(y130_stage)@pageoff
++    mov w11, #5
++    str w11, [x10, x9, lsl #2]
++    dsb sy
+ 	adrp	lr, EXT(arm_init_cpu)@page
+ 	add		lr, lr, EXT(arm_init_cpu)@pageoff
+ 	b		start_cpu
+@@ -345,6 +409,14 @@
+ 	msr		SPSel, #0
+ 	mov		sp, x0
+ 
++
++    mrs x9, MPIDR_EL1
++    ubfx x9, x9, #8, #3
++    adrp x10, EXT(y130_stage)@page
++    add x10, x10, EXT(y130_stage)@pageoff
++    mov w11, #6
++    str w11, [x10, x9, lsl #2]
++    dsb sy
+ 	// Convert lr to KVA
+ 	add		lr, lr, x22
+ 	sub		lr, lr, x23
+@@ -653,12 +725,32 @@
+ 	mov lr, x19
+ #endif
+ 
++	cbz x21, Lskipstage7
++
++    mrs x9, MPIDR_EL1
++    ubfx x9, x9, #8, #3
++    adrp x10, EXT(y130_stage)@page
++    add x10, x10, EXT(y130_stage)@pageoff
++    mov w11, #7
++    str w11, [x10, x9, lsl #2]
++    dsb sy
++Lskipstage7:
+ 	// Set the translation control register.
+ 	adrp	x0,     EXT(sysreg_restore)@page		// Load TCR value from the system register restore structure
+ 	add		x0, x0, EXT(sysreg_restore)@pageoff
+ 	ldr		x1, [x0, SR_RESTORE_TCR_EL1]
+ 	MSR_TCR_EL1_X1
+ 
++	cbz x21, Lskipstage8
++
++    mrs x9, MPIDR_EL1
++    ubfx x9, x9, #8, #3
++    adrp x10, EXT(y130_stage)@page
++    add x10, x10, EXT(y130_stage)@pageoff
++    mov w11, #8
++    str w11, [x10, x9, lsl #2]
++    dsb sy
++Lskipstage8:
+ 	/* Set up translation table base registers.
+ 	 *	TTBR0 - V=P table @ top of kernel
+ 	 *	TTBR1 - KVA table @ top of kernel + 1 page
+@@ -676,6 +768,16 @@
+ 	and		x0, x0, #(TTBR_BADDR_MASK)
+ 	MSR_TTBR1_EL1_X0
+ 
++	cbz x21, Lskipstage9
++
++    mrs x9, MPIDR_EL1
++    ubfx x9, x9, #8, #3
++    adrp x10, EXT(y130_stage)@page
++    add x10, x10, EXT(y130_stage)@pageoff
++    mov w11, #9
++    str w11, [x10, x9, lsl #2]
++    dsb sy
++Lskipstage9:
+ 	// Set up MAIR attr0 for normal memory, attr1 for device memory
+ 	mov		x0, xzr
+ 	mov		x1, #(MAIR_WRITEBACK << MAIR_ATTR_SHIFT(CACHE_ATTRINDX_WRITEBACK))
+@@ -734,6 +836,14 @@
+ 	 */
+ 
+ 	cbz		x21, 1f
++
++    mrs x9, MPIDR_EL1
++    ubfx x9, x9, #8, #3
++    adrp x10, EXT(y130_stage)@page
++    add x10, x10, EXT(y130_stage)@pageoff
++    mov w11, #10
++    str w11, [x10, x9, lsl #2]
++    dsb sy
+ 	adrp	x0, EXT(cpu_ttep)@page
+ 	add		x0, x0, EXT(cpu_ttep)@pageoff
+ 	ldr		x0, [x0]
+@@ -761,11 +871,28 @@
+ 	PAC_INIT_KEY_STATE tmp=x0, tmp2=x1
+ #endif /* HAS_APPLE_PAC */
+ 
++	cbz x21, Lskipstage11
++
++    mrs x9, MPIDR_EL1
++    ubfx x9, x9, #8, #3
++    adrp x10, EXT(y130_stage)@page
++    add x10, x10, EXT(y130_stage)@pageoff
++    mov w11, #11
++    str w11, [x10, x9, lsl #2]
++    dsb sy
++Lskipstage11:
+ 	// Enable caches, MMU, ROP and JOP
+ 	MOV64   x0, SCTLR_EL1_DEFAULT
++	cbz x21, Lprimary132
++	dsb sy
++	msr SCTLR_EL1, x0
++	isb
++	b Lsecondary132
++Lprimary132:
+ 	MSR_SCTLR_EL1_X0
+ 	isb		sy
+ 
++Lsecondary132:
+ #if !VMAPPLE
+ 	MOV64   x1, SCTLR_EL1_DEFAULT
+ 	cmp		x0, x1
+@@ -834,6 +961,16 @@
+ 	ret
+ 
+ Ltrampoline:
++
++    mrs x9, MPIDR_EL1
++    ubfx x9, x9, #8, #3
++    adrp x10, EXT(y130_stage)@page
++    add x10, x10, EXT(y130_stage)@pageoff
++    add x10, x10, x22
++    sub x10, x10, x23
++    mov w11, #12
++    str w11, [x10, x9, lsl #2]
++    dsb sy
+ 	// Load VA of the trampoline
+ 	adrp	x0, arm_init_tramp@page
+ 	add		x0, x0, arm_init_tramp@pageoff
+@@ -881,12 +1018,28 @@
+ 
+ 
+ 	mov		x19, lr
++
++    mrs x9, MPIDR_EL1
++    ubfx x9, x9, #8, #3
++    adrp x10, EXT(y130_stage)@page
++    add x10, x10, EXT(y130_stage)@pageoff
++    mov w11, #13
++    str w11, [x10, x9, lsl #2]
++    dsb sy
+ 	// Convert CPU data PA to VA and set as first argument
+ 	mov		x0, x21
+ 	bl		EXT(phystokv)
+ 
+ 	mov		lr, x19
+ 
++
++    mrs x9, MPIDR_EL1
++    ubfx x9, x9, #8, #3
++    adrp x10, EXT(y130_stage)@page
++    add x10, x10, EXT(y130_stage)@pageoff
++    mov w11, #14
++    str w11, [x10, x9, lsl #2]
++    dsb sy
+ 	/* Return to arm_init() */
+ 	ret
+ 
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -710,6 +710,11 @@
+  *    Runs on S2R resume (all CPUs) and SMP boot (non-boot CPUs only).
+  */
+ 
++extern volatile uint32_t y130_stage[16];
++volatile uint32_t y130_stage[16] __attribute__((aligned(64)));
++extern volatile uint32_t y129_init[8];
++volatile uint32_t y129_init[8];
++
+ void
+ arm_init_cpu(
+ 	cpu_data_t      *cpu_data_ptr)
+@@ -723,6 +728,10 @@
+ 	configure_misc_apple_regs(false);
+ #endif
+ 
++	uint64_t m129;
++	__asm__ volatile ("mrs %0, mpidr_el1" : "=r"(m129));
++	unsigned i129 = (unsigned)((m129 >> 8) & 7u);
++	y129_init[i129] = 1;
+ 	cpu_data_ptr->cpu_flags &= ~SleepState;
+ 
+ 
+@@ -762,8 +771,10 @@
+ 	flush_mmu_tlb();
+ #endif
+ 
++	y129_init[i129] = 2;
+ 	cpu_machine_idle_init(FALSE);
+ 
++	y129_init[i129] = 3;
+ 	cpu_init();
+ 
+ #ifdef  APPLETYPHOON
+@@ -839,6 +850,7 @@
+ #endif
+ 
+ 
++	y129_init[i129] = 4;
+ 	slave_main(NULL);
+ }
+ 
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -899,6 +899,9 @@
+ }
+ #endif
+ 
++extern volatile uint32_t y129_check[8];
++volatile uint32_t y129_check[8];
++
+ kern_return_t
+ cpu_start(int cpu)
+ {
+@@ -935,6 +938,18 @@
+ 
+ 		configure_coresight_registers(cpu_data_ptr);
+ 
++#if !CONFIG_SPTM
++		if ((unsigned)cpu < 8u) {
++			y129_check[cpu] = 0x80u |
++			    (ResetHandlerData.cpu_data_entries != 0 ? 1u : 0u) |
++			    (ResetHandlerData.cpu_data_entries == ml_static_vtop((vm_offset_t)CpuDataEntries) ? 2u : 0u) |
++			    (CpuDataEntries[cpu].cpu_data_paddr != NULL ? 4u : 0u) |
++			    (cpu_data_ptr->cpu_reset_handler != 0 ? 8u : 0u) |
++			    (cpu_data_ptr->cpu_reset_handler == ml_static_vtop((vm_offset_t)&start_cpu) ? 16u : 0u) |
++			    (cpu_data_ptr->cpu_phys_id == ((unsigned)cpu << 8) ? 32u : 0u) |
++			    ((unsigned)cpu_data_ptr->cpu_number == (unsigned)cpu ? 64u : 0u);
++		}
++#endif
+ 		flush_dcache((vm_offset_t)&CpuDataEntries[cpu], sizeof(cpu_data_entry_t), FALSE);
+ 		flush_dcache((vm_offset_t)cpu_data_ptr, sizeof(cpu_data_t), FALSE);
+ #if CONFIG_SPTM
