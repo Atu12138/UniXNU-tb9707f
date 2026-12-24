@@ -27,3 +27,5 @@ zzyf-tb9707f-appsync-runtime.patch
 zzyg-tb9707f-diag-sysctl.patch
 zzyh-tb9707f-qbt-bluetool.patch
 zzyi-tb9707f-btd-exit-log.patch
+zzyj-tb9707f-iocpu-sleep-master.patch
+zzyk-tb9707f-sandbox-grant-wildcard.patch

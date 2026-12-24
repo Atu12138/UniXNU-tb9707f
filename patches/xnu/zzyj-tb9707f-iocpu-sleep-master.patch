@@ -1,0 +1,31 @@
+diff --git a/iokit/Kernel/IOCPU.cpp b/iokit/Kernel/IOCPU.cpp
+--- a/iokit/Kernel/IOCPU.cpp
++++ b/iokit/Kernel/IOCPU.cpp
+@@ -32,6 +32,7 @@ extern "C" {
+ #include <pexpert/pexpert.h>
+ #include <kern/cpu_number.h>
+ extern void kperf_kernel_configure(char *);
++extern processor_t thread_bind(processor_t processor);
+ }
+ 
+ #include <machine/machine_routines.h>
+@@ -271,6 +272,11 @@ IOCPUSleepKernel(void)
+ 	}
+ 
+ 	assert(bootCPU != NULL);
++	// Ensure sleep runs on master_cpu even if ArmCpu::haltCPU() does not offline secondaries.
++	if (cpu_number() != master_cpu) {
++		thread_bind(bootCPU->getMachProcessor());
++		thread_block(THREAD_CONTINUE_NULL);
++	}
+ 	assert(cpu_number() == master_cpu);
+ 
+ 	console_suspend();
+@@ -318,6 +324,7 @@ IOCPUSleepKernel(void)
+ 	sched_restore_available_cores_after_sleep();
+ 
+ 	thread_kern_set_pri(self, old_pri);
++	thread_bind(PROCESSOR_NULL);
+ 	printf("IOCPUSleepKernel exit\n");
+ }
+ 

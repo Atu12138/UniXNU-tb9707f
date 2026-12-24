@@ -1,0 +1,13 @@
+diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -4350,6 +4350,9 @@ native_sandbox_grant(IOService * service)
+ 		while (at[length] && at[length] != ',') {
+ 			++length;
+ 		}
++		if (length == 1 && at[0] == '*') {
++			return true;
++		}
+ 		/* A process name holds 16 characters, so a longer entry is compared by its first 16. */
+ 		if (length && 0 == strncmp(name, at, length < sizeof(name) - 1 ? length : sizeof(name) - 1)
+ 		    && (length >= sizeof(name) - 1 || name[length] == 0)) {
