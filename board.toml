@@ -343,6 +343,8 @@ kernel_args = [
   "alioth-gpu-zap=1",
   # "tu-debug=noubwc,nolrz",
   "tu-autotune=4",
+  # Adreno 650 lacks A740 built-in border constants; force Turnip border-color table for swizzled A8Unorm corner masks.
+  "tu-fbc=0",
   # "noidle=1", # b148: allow ARM64 WFI idle on 8 cores
   "gpu-addon=1",
   "appsync=1",

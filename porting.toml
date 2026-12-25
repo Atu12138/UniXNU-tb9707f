@@ -380,6 +380,7 @@ procedure = [
 findings = [
   "SM8250 has a shared A650 GMU kit in the SoC repository, so the GPU stage is blocked on board inputs (firmware images and power policy) rather than on unwritten controller code.",
   "There is no Adreno650 catalog component; alioth publishes one as a board fork named by the Adreno740 feed, which is the pattern to follow if a fork is needed here.",
+  "Adreno 650 (A6xx) lacks A740 built-in sampler border constants for undefined/swizzled formats; kernel_args sets tu-fbc=0 (tu_enable_fast_border_color_for_undefined_formats=false) so QuartzCore A8Unorm continuous rounded-corner masks use Turnip border-color tables cleanly (verified on b516).",
 ]
 completion = [
   "GPU submissions complete, mapping/fence handling is correct, a known image renders, and the selected Metal client presents it.",
