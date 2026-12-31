@@ -1116,3 +1116,6 @@ void boot_progress_hud_row(unsigned rowIdx, const char *text)
 void boot_progress_persist(const char *text, uint32_t color) { (void)text; (void)color; }
 
 /* qcom_usb_debug_write provided by QcomXnuUsbDebug */
+
+/* Weak fallback for newer upstream ArmCpu static-link reference during Stage-0 bring-up */
+__attribute__((weak)) int sheng_sched_has_active_gpu_render(void) { return 0; }

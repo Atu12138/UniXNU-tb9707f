@@ -31,3 +31,4 @@ zzyj-tb9707f-iocpu-sleep-master.patch
 zzyk-tb9707f-sandbox-grant-wildcard.patch
 zzyl-tb9707f-prefs-mount.patch
 zzym-tb9707f-webkit-gpu-map.patch
+zzyn-tb9707f-darwin23-compat.patch
