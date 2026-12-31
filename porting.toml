@@ -26,7 +26,7 @@ paths = [
   "configs/**",
   ".gitignore",
   ".github/**",
-]
+ "docs/abi/**", "docs/bootstrap-from-scratch.md",]
 inputs = [
   "Device identity: bootloader version (fastboot getvar version-bootloader), ro.product.device, ro.board.platform and the SoC revision reported by /proc/cpuinfo.",
   "The stock boot image (boot.img) and the device tree it carries, as the reference for the board's memory node and reserved regions.",
