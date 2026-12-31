@@ -23,6 +23,12 @@ extern "C" boolean_t ml_set_interrupts_enabled(boolean_t);
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
+extern volatile uint32_t native_data_write_back;
+extern volatile uint64_t native_data_io_read_bytes, native_data_io_read_ticks,
+                         native_data_io_write_bytes, native_data_io_write_ticks,
+                         native_data_flushes, native_data_flush_ticks, native_data_flush_blocks;
+}
+extern "C" {
 #endif
 
 #define QCOM_MDT_MAX_SEGMENTS 64u
@@ -172,6 +178,8 @@ extern char native_adreno_wait_who[20] __attribute__((weak_import));
 extern volatile uint32_t native_gpu_idle_max_us __attribute__((weak_import));
 extern volatile uint32_t native_gpu_irq_live[3] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_unstick[14] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_stall[24] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_stall_mem[59] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_io_coherent __attribute__((weak_import));
 extern volatile uint32_t native_adreno_coherent_skips[4] __attribute__((weak_import));
 extern volatile uint64_t native_adreno_maint_phase[8][2] __attribute__((weak_import));
@@ -208,6 +216,7 @@ extern volatile uint32_t native_legacy_direct[14] __attribute__((weak_import));
 extern char native_cpufreq_row[120] __attribute__((weak_import));
 extern void sheng_cpufreq_poll(void) __attribute__((weak_import));
 extern void y700_cpufreq_set_idle(bool idle) __attribute__((weak_import));
+extern void y700_cpufreq_set_tier(int tier) __attribute__((weak_import));
 
 extern int qcom_usb_debug_init(void) __attribute__((weak_import));
 extern void qcom_usb_debug_poll(void) __attribute__((weak_import));
@@ -261,6 +270,9 @@ extern "C" {
 extern NativeAdrenoOpenRecordHud native_adreno_open_log[8] __attribute__((weak_import));
 extern NativeAdrenoClientRecordHud native_adreno_client_log[16] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_mount_fail[4] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_vm_fail[4] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_map_fail[7][2] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_global_fault[4] __attribute__((weak_import));
 }
 
 // Exported to NativeHidInput.cpp (ShengHidInput)
@@ -2070,6 +2082,10 @@ static const uint8_t cfg275[]={200,46,0,46,128,46,182,176,200,46,0,46,128,46,237
 struct Y700Ssc {
     uint8_t suid[18]={};
     bool found=false;
+    bool foundAls=false, alsSubSent=false;
+    uint8_t alsSuid[18]={};
+    uint32_t alsEvents=0;
+    int32_t alsLux10=0;
     unsigned samples=0,events=0,last=0;
     int mg[3]={};
     static int convert(uint32_t bits){
@@ -2085,14 +2101,55 @@ struct Y700Ssc {
         while(r.next(key,v)){if(key==13)id=v.u32();if(key==26)body=v;}
         if(r.left||!body.left)return;
         ++events;last=id;
-        if(id==768&&!found){
-            bool accel=false;
+        if(id==768){
+            bool accel=false, isAls=false;
             SscReader uid={};
+            const uint8_t *tstr=nullptr; unsigned tlen=0;
             while(body.next(key,v)){
-                if(key==10&&v.left==14)accel=!memcmp(v.p,"async_com_port",14);
+                if(key==10){tstr=v.p;tlen=v.left;if(v.left==14&&!memcmp(v.p,"async_com_port",14))accel=true;if(v.left==13&&!memcmp(v.p,"ambient_light",13))isAls=true;}
                 if(key==18&&v.left==18&&v.p[0]==9&&v.p[9]==17)uid=v;
             }
-            if(accel&&uid.left){memcpy(suid,uid.p,18);found=true;}
+            if(accel&&!found&&uid.left){memcpy(suid,uid.p,18);found=true;}
+            if(isAls){
+                char amsg[128];
+                if(uid.left){
+                    memcpy(alsSuid,uid.p,18);foundAls=true;
+                    snprintf(amsg,sizeof amsg,"ALS768 FOUND suid=%02x%02x%02x%02x%02x%02x%02x%02x\n",
+                             alsSuid[1],alsSuid[2],alsSuid[3],alsSuid[4],alsSuid[10],alsSuid[11],alsSuid[12],alsSuid[13]);
+                }else{
+                    snprintf(amsg,sizeof amsg,"ALS768 EMPTY type_len=%u (no ambient_light SUID)\n",tlen);
+                }
+                note264(amsg);
+            }else if(tstr && !accel){
+                char tbuf[32]={}; unsigned cp=tlen<31?tlen:31; memcpy(tbuf,tstr,cp);
+                char amsg[96]; snprintf(amsg,sizeof amsg,"SSC768 type=%s uid=%u\n",tbuf,uid.left);
+                note264(amsg);
+            }
+        }
+        if(id==1025&&foundAls){
+            // SNS_STD_SENSOR_EVENT: first float32 in field 1 (key 13 fixed32 or key 10 packed) is lux
+            uint32_t rawf=0; bool gotf=false;
+            SscReader b2=body;
+            while(b2.next(key,v)){
+                if(key==13&&!gotf){rawf=v.u32();gotf=true;}
+                else if(key==10&&v.left>=4&&!gotf){rawf=SscReader{v.p,4}.u32();gotf=true;}
+            }
+            if(gotf){
+                unsigned exp=(rawf>>23)&0xffu;
+                int32_t lx10=0;
+                if(exp>=124 && exp<=146){
+                    uint64_t m=(rawf&0x7fffffu)|0x800000u;
+                    int sh=150-(int)exp;
+                    lx10=(sh>=0)?(int32_t)((m*10ull)>>sh):(int32_t)((m*10ull)<<(-sh));
+                }
+                alsLux10=lx10;
+                ++alsEvents;
+                if(alsEvents<=5 || (alsEvents%10)==0){
+                    char amsg[96];
+                    snprintf(amsg,sizeof amsg,"ALS_LUX n=%u lux=%d.%d raw=%08x\n",alsEvents,lx10/10,lx10%10,rawf);
+                    note264(amsg);
+                }
+            }
         }
         if(id==1024&&found)bus273.readVector(body);
         if(id==1025&&found)++bus273.errors;
@@ -2161,6 +2218,7 @@ static uint8_t intent[8*8192];
 static const uint8_t lookup266[]={0,1,0,32,0,51,0,1,48,0,46,0,10,18,9,171,171,171,171,171,171,171,171,17,171,171,171,171,171,171,171,171,21,0,2,0,0,26,4,8,1,16,0,34,13,18,11,10,5,97,99,99,101,108,16,1,24,0};
 static int req266=-99;
 static int linkRc=-99;
+static volatile uint32_t motDbg[10];
 static void ring265(void *p){wr32((uintptr_t)p,12,0x40000);}
 static int send265(void*,const uint8_t *b,uint32_t n){return y7_glink_send(&gl,ch,b,n);}
 static void recv265(void*,QcomGlinkChannel*,const uint8_t *b,uint32_t n){
@@ -2210,8 +2268,20 @@ static int link266(QcomSmem &mem,QcomSmemPartition &part,uintptr_t lock,uintptr_
     bool streaming=false;
     for(unsigned i=0;;i++){
         if(bus273.count!=lastCount){lastCount=bus273.count;stalled=0;}
-        if(++stalled>2000 || bus273.errors || (sent<1036 && i>40000))return -18;
-        if(sent==1036 && bus273.count==wire-2 && __atomic_load_n(&stopMotion,__ATOMIC_ACQUIRE))sent=9036;
+        ++stalled;
+        if(sent<1036 && (stalled>2000 || bus273.errors || i>40000))return -18;
+        motDbg[0]=i; motDbg[1]=sent; motDbg[2]=wire; motDbg[3]=bus273.count;
+        motDbg[4]=reported; motDbg[5]=bus273.errors; motDbg[6]=(uint32_t)sub268;
+        motDbg[7]=(streaming?1u:0u)|((uint32_t)(bus273.address&0xff)<<8)|((uint32_t)(bus273.length&0xff)<<16)|(__atomic_load_n(&dimMotion,__ATOMIC_RELAXED)?4u:0u);
+        motDbg[8]=(uint32_t)linkRc;
+        // b896: self-heal any transient SLPI bus273.errors or dropped reply during streaming (sent==1036)
+        if(sent==1036 && (bus273.errors || (stalled>150 && bus273.count!=wire-2))){
+            bus273.errors=0;
+            wire=bus273.count+2;
+            stalled=0;
+            motDbg[9]=motDbg[9]+1;
+        }
+        // b890: keep accelerometer streaming alive forever (do not tear down sensor stream on stopMotion)
         uint32_t v=0,c=0;
         if(y7_smp2p_service(&p,"slave-kernel",&v,&c))wr32(ipcc,12,0x40002);
         if(v&1)return -15;
@@ -2240,9 +2310,12 @@ static int link266(QcomSmem &mem,QcomSmemPartition &part,uintptr_t lock,uintptr_
                 snprintf(msg,sizeof msg,"GYR301 n=%u range=%u dps10=%d,%d,%d loc=%d\n",reported,gyroRange,xyz[17],xyz[18],xyz[19],__atomic_load_n(&loc291,__ATOMIC_RELAXED));
                 note264(msg);
             }
-            // Deliver the first real orientation only after the compositor and motion consumer are ready.
+            // b893: Wait until SpringBoard is drawing (swap>=32) & locationd (loc291>0) & sink registered
+            // so initial stationary orientation is never lost before SpringBoard starts, while keeping b890
+            // permanent streaming (no 12-min stopMotion/9039 teardown).
+            auto fn=__atomic_load_n(&motionSink277,__ATOMIC_ACQUIRE);
             if(!streaming){
-                if(native_legacy_swap_accepted_count>=32 && __atomic_load_n(&loc291,__ATOMIC_RELAXED)>0){
+                if(fn && native_legacy_swap_accepted_count>=32 && __atomic_load_n(&loc291,__ATOMIC_RELAXED)>0){
                     if(!readySince)readySince=stamp;
                     if(stamp-readySince>=38400000ull){
                         streaming=true;
@@ -2252,7 +2325,6 @@ static int link266(QcomSmem &mem,QcomSmemPartition &part,uintptr_t lock,uintptr_
                     }
                 }else readySince=0;
             }
-            auto fn=__atomic_load_n(&motionSink277,__ATOMIC_ACQUIRE);
             int rc=streaming?(fn?fn(motionCtx277,xyz):-1):0;
             if(rc)++failures;
             if(change||reported%50==0){
@@ -2266,7 +2338,7 @@ static int link266(QcomSmem &mem,QcomSmemPartition &part,uintptr_t lock,uintptr_
                 note264(msg);
             }
         }
-        if(sent>=9039 && bus273.count==wire-2)break;
+        if(sent>=9039 && bus273.count==wire-2){ sent=1036; reported=bus273.count; readySince=0; }
         if(idx>=0 && (i%2==0)){
             if(sent>=9039 || (sent && !sensor268.found) || (sent>=3 && bus273.count!=wire-2) ||
                bus273.errors || ((sent<=6||(sent>=1032&&sent<1035))&&i%50!=0)){IOSleep(2);continue;}
@@ -2308,7 +2380,7 @@ static int link266(QcomSmem &mem,QcomSmemPartition &part,uintptr_t lock,uintptr_
             if(!sent)req266=result;else sub268=result;
             if(!result){++wire;if(sent!=1036)++sent;}
         }
-        IOSleep(sent==1036 && __atomic_load_n(&dimMotion,__ATOMIC_RELAXED)?60:sent>=1035?10:2);
+        IOSleep(sent==1036 && __atomic_load_n(&dimMotion,__ATOMIC_RELAXED)?60:(streaming && sent==1036)?20:sent>=1035?10:2);
     }
     for(unsigned i=0;i<qr.remote_count;i++){
         char line[96];
@@ -2417,16 +2489,23 @@ static int setup262(vnode_t vp,const QcomMdtImage &im,QcomMdtRead read,uint64_t 
         if(aopOn263)return -71;
         voteOn263=vote263(drv.va,true);
         if(!voteOn263){
-            boot264=load264(vp,im,read,pa,ipcc.va,mem,part,p,bounce);
-            if(boot264==1 && ldo272 && io272 && io272!=ldo272){
-                on272=sensorVote272(drv.va,true);
-                if(!on272){
-                    IOSleep(25);
-                    linkRc=link266(mem,part,lock.va,ipcc.va,p);
+            // b903: auto-restart SLPI/GLINK on any transient link266 drop (-15/-16/-18) so motion streaming never dies permanently.
+            for(unsigned retry=0; retry<20 && !__atomic_load_n(&stopMotion,__ATOMIC_ACQUIRE); ++retry){
+                boot264=load264(vp,im,read,pa,ipcc.va,mem,part,p,bounce);
+                if(boot264==1 && ldo272 && io272 && io272!=ldo272){
+                    on272=sensorVote272(drv.va,true);
+                    if(!on272){
+                        IOSleep(25);
+                        linkRc=link266(mem,part,lock.va,ipcc.va,p);
+                        motDbg[8]=(uint32_t)linkRc;
+                        motDbg[9]=motDbg[9]+1000u;
+                    }
+                    if(!on272||on272==-5)off272=sensorVote272(drv.va,false);
                 }
-                if(!on272||on272==-5)off272=sensorVote272(drv.va,false);
+                if(boot264==1||boot264<=-6)shutdown264=pas264(6,1,0,0);
+                if(__atomic_load_n(&stopMotion,__ATOMIC_ACQUIRE))break;
+                IOSleep(1500);
             }
-            if(boot264==1||boot264<=-6)shutdown264=pas264(6,1,0,0);
         }
         if(!voteOn263||voteOn263==-5)voteOff263=vote263(drv.va,false);
         aopOff263=msg263(q,false);
@@ -3034,11 +3113,8 @@ static void drawHud(TouchCtx &tc, int lastX, int lastY, unsigned cnt, uint32_t p
     static unsigned cpufreqTick = 0;
     ++cpufreqTick;
     if ((cpufreqTick % 5u) == 1u && &sheng_cpufreq_poll) sheng_cpufreq_poll();
-    if (&y700_cpufreq_set_idle && (cpufreqTick % 5u) == 0u) {
-        static uint32_t prevSwaps = 0, idleBeats = 0;
-        uint32_t curSwaps = y700_gpu_live[0];
-        if (curSwaps != prevSwaps) { prevSwaps = curSwaps; idleBeats = 0; y700_cpufreq_set_idle(false); }
-        else if (++idleBeats >= 2u) { y700_cpufreq_set_idle(true); }
+    if (&y700_cpufreq_set_tier && cnt > 0) {
+        y700_cpufreq_set_tier(3);
     }
 
     static int hudEnabled = -1;
@@ -3326,6 +3402,27 @@ void qcomUsbThread(void *, wait_result_t) {
                 native_adreno_metal_diag.calls,native_adreno_metal_diag.last_selector,native_adreno_metal_diag.last_status,
                 native_adreno_metal_diag.inflight,native_adreno_metal_diag.forced_unmaps);
             if(metalLen>0 && (size_t)metalLen<sizeof(line)) (void)qcom_usb_debug_write(line,(size_t)metalLen);
+            if ((&native_adreno_vm_fail && native_adreno_vm_fail[0]) ||
+                (&native_adreno_map_fail && native_adreno_map_fail[0][1]) ||
+                (&native_adreno_global_fault && native_adreno_global_fault[0])) {
+                int vLen = snprintf(line, sizeof(line),
+                    "VMFAIL n=%u st=%u line=%u det=%u | MAPFAIL err=%x/%u %x/%u sp=%u obj=%u pfn=%x h=%u | GF=%u/%x\n",
+                    (&native_adreno_vm_fail ? native_adreno_vm_fail[0] : 0u),
+                    (&native_adreno_vm_fail ? native_adreno_vm_fail[1] : 0u),
+                    (&native_adreno_vm_fail ? native_adreno_vm_fail[2] : 0u),
+                    (&native_adreno_vm_fail ? native_adreno_vm_fail[3] : 0u),
+                    (&native_adreno_map_fail ? native_adreno_map_fail[0][0] : 0u),
+                    (&native_adreno_map_fail ? native_adreno_map_fail[0][1] : 0u),
+                    (&native_adreno_map_fail ? native_adreno_map_fail[1][0] : 0u),
+                    (&native_adreno_map_fail ? native_adreno_map_fail[1][1] : 0u),
+                    (&native_adreno_map_fail ? native_adreno_map_fail[5][0] : 0u),
+                    (&native_adreno_map_fail ? native_adreno_map_fail[5][1] : 0u),
+                    (&native_adreno_map_fail ? native_adreno_map_fail[6][0] : 0u),
+                    (&native_adreno_map_fail ? native_adreno_map_fail[6][1] : 0u),
+                    (&native_adreno_global_fault ? native_adreno_global_fault[0] : 0u),
+                    (&native_adreno_global_fault ? native_adreno_global_fault[1] : 0u));
+                if (vLen > 0 && (size_t)vLen < sizeof(line)) (void)qcom_usb_debug_write(line, (size_t)vLen);
+            }
             if(__atomic_load_n(&hist229.ready,__ATOMIC_ACQUIRE)){
                 auto &h=hist229;
                 int n=snprintf(line,sizeof(line),"HIST229 seq=%u rc=%d/%d us=%u pre=%u irq=%u good=%u age_ms=%u wait_ms=%u reset=%02x%02x%02x%02x%02x\n",
@@ -3396,6 +3493,13 @@ void qcomUsbThread(void *, wait_result_t) {
                     int n260=snprintf(line,sizeof(line),"MOT260 magic=%x lcx=%x/%u/%x lmx=%x/%u/%x\n",
                         db260[0],db260[1],db260[2],db260[3],db260[4],db260[5],db260[6]);
                     if(n260>0 && (size_t)n260<sizeof(line))(void)qcom_usb_debug_write(line,(size_t)n260);
+                    {
+                        using namespace mot262;
+                        int nd=snprintf(line,sizeof(line),"MOTDBG i=%u sent=%u wire=%u cnt=%u rep=%u err=%u sub=%d st=%x lrc=%d heal=%u sw=%llu loc=%d\n",
+                            motDbg[0],motDbg[1],motDbg[2],motDbg[3],motDbg[4],motDbg[5],(int)motDbg[6],motDbg[7],(int)motDbg[8],motDbg[9],
+                            (unsigned long long)native_legacy_swap_accepted_count,__atomic_load_n(&loc291,__ATOMIC_RELAXED));
+                        if(nd>0 && (size_t)nd<sizeof(line))(void)qcom_usb_debug_write(line,(size_t)nd);
+                    }
                     const uint32_t *s259=motion259;
                     int n259=snprintf(line,sizeof(line),"MOT259 toc=%x n=%u base=%x size=%x free=%x items=%u in=%x out=%x soc=%u hw=%u entries=%x glink=%x\n",
                         t259,s259[1],s259[2],s259[3],s259[4],s259[5],s259[6],s259[7],s259[8],s259[9],s259[10],s259[11]);
@@ -3649,6 +3753,27 @@ void qcomUsbThread(void *, wait_result_t) {
                     &native_adreno_unstick ? (unsigned)native_adreno_unstick[0] : 0u,
                     &native_adreno_unstick ? (unsigned)native_adreno_unstick[4] : 0u);
                 if (n > 0 && (size_t)n < sizeof(line)) (void)qcom_usb_debug_write(line, (size_t)n);
+                if (&native_adreno_stall && native_adreno_stall[0]) {
+                    n = snprintf(line, sizeof(line),
+                        "GPUSTALL f=%u to=%u rbbm=%x int0=%x hw=%x cp1=%x prot=%x rb=%x/%x ib1=%x:%x rem=%x ib2=%x:%x\n",
+                        native_adreno_stall[0], native_adreno_stall[1],
+                        native_adreno_stall[2], native_adreno_stall[3], native_adreno_stall[4],
+                        native_adreno_stall[5], native_adreno_stall[6], native_adreno_stall[7],
+                        native_adreno_stall[8], native_adreno_stall[11], native_adreno_stall[10],
+                        native_adreno_stall[12], native_adreno_stall[14], native_adreno_stall[13]);
+                    if (n > 0 && (size_t)n < sizeof(line)) (void)qcom_usb_debug_write(line, (size_t)n);
+                    if (&native_adreno_stall_mem) {
+                        n = snprintf(line, sizeof(line),
+                            "GPUMEM flt=%x/%x/%x/%x ib=%x %x %x %x %x %x %x %x\n",
+                            native_adreno_stall_mem[0], native_adreno_stall_mem[1],
+                            native_adreno_stall_mem[2], native_adreno_stall_mem[3],
+                            native_adreno_stall_mem[4], native_adreno_stall_mem[5],
+                            native_adreno_stall_mem[6], native_adreno_stall_mem[7],
+                            native_adreno_stall_mem[8], native_adreno_stall_mem[9],
+                            native_adreno_stall_mem[10], native_adreno_stall_mem[11]);
+                        if (n > 0 && (size_t)n < sizeof(line)) (void)qcom_usb_debug_write(line, (size_t)n);
+                    }
+                }
             }
             if (&native_adreno_lock_max) {
                 n = snprintf(line, sizeof(line), "GLOCK hold_us=%u m=%u wait_us=%u close_us=%u who=%.19s\n",
@@ -3704,6 +3829,16 @@ void qcomUsbThread(void *, wait_result_t) {
                 __atomic_load_n(&contactStarts,__ATOMIC_RELAXED),
                 (unsigned long long)__atomic_load_n(&firstTouch,__ATOMIC_RELAXED),
                 (unsigned long long)__atomic_load_n(&lastTouch,__ATOMIC_RELAXED));
+            if(n>0 && (size_t)n<sizeof(line)) (void)qcom_usb_debug_write(line,(size_t)n);
+            n=snprintf(line,sizeof(line),"DISK wb=%u r=%lluKB/%llums w=%lluKB/%llums fl=%llu/%llums/%llu\n",
+                native_data_write_back,
+                (unsigned long long)(native_data_io_read_bytes >> 10),
+                (unsigned long long)(native_data_io_read_ticks / 19200ULL),
+                (unsigned long long)(native_data_io_write_bytes >> 10),
+                (unsigned long long)(native_data_io_write_ticks / 19200ULL),
+                (unsigned long long)native_data_flushes,
+                (unsigned long long)(native_data_flush_ticks / 19200ULL),
+                (unsigned long long)native_data_flush_blocks);
             if(n>0 && (size_t)n<sizeof(line)) (void)qcom_usb_debug_write(line,(size_t)n);
         }
         IOSleep(2);
@@ -3762,8 +3897,10 @@ void touchThread(void *, wait_result_t) {
         for(unsigned i=1;i<12;++i)motion259[i]=data259[i];
         __atomic_store_n(&motion259[0],data259[0]?data259[0]:1u,__ATOMIC_RELEASE);
     }
-    if(mapRegion(kTlmmSouthBase+24u*kGpioStride,kGpioStride,tc.slider255))
+    if(mapRegion(kTlmmSouthBase+24u*kGpioStride,kGpioStride,tc.slider255)){
+        wr32(tc.slider255.va,0,3u); // FUNC_SEL=0 (GPIO), OE=0 (input), PULL_UP=3 for active-low switch
         __atomic_store_n(&cfg255,rd32(tc.slider255.va,0),__ATOMIC_RELEASE);
+    }
     const bool irqArmed = armY700TouchIrq(tc.tlmmIrq.va);
     uint32_t seenIrq = __atomic_load_n(&gY700IrqSeq, __ATOMIC_ACQUIRE);
     bool irqFired = false;

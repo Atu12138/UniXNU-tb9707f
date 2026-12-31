@@ -26,6 +26,7 @@
 #define BAT_PPID_SMB_BATIF 0x212u
 #define BAT_PPID_SMB_USBIN 0x213u
 #define BAT_PPID_SMB_MISC 0x216u
+#define BAT_PPID_PDPHY 0x217u
 
 #define BAT_FG_MSOC 0x09u
 #define BAT_FG_MSOC_CP 0x0Au

@@ -23,6 +23,14 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <pexpert/pexpert.h>
+#include <kern/thread.h>
+extern "C" {
+#include <mach/machine.h>
+#include <mach/processor_info.h>
+#include <machine/machine_routines.h>
+extern processor_t processor_array[64];
+extern void processor_cpu_load_info(processor_t processor, natural_t *ticks);
+}
 
 extern "C" {
 char native_cpufreq_row[120];
@@ -134,6 +142,10 @@ int pickLevel(uintptr_t va, bool turboMatters, uint32_t *khzOut, unsigned *rowsO
         if (gCapKHz && khz > gCapKHz) continue;
         if (khz >= bestKHz) {best = (int)i; bestKHz = khz;}
     }
+    if (best < 0 && rows > 0) {
+        best = 0;
+        bestKHz = lutKHz(rd32(va, kRegFreqLut));
+    }
     if (khzOut) *khzOut = bestKHz;
     if (rowsOut) *rowsOut = rows;
     return best;
@@ -148,22 +160,52 @@ bool mapWindow(Window &w, uint64_t base) {
     return w.va != 0;
 }
 
-void voteDomain(unsigned d) {
+// Per-cluster state for true load-based DVFS (d0: cores 0-3, d1: cores 4-6, d2: core 7)
+constexpr unsigned kClusterFirstCpu[3] = {0, 4, 7};
+constexpr uint32_t kClusterFloorKHz[3] = {576000u, 710400u, 844800u};
+constexpr uint32_t kClusterBoostKHz[3] = {1804800u, 2419200u, 3187200u}; // snappy touch boost (SM8250-AC 3.19GHz Prime)
+uint32_t gClusterTargetKHz[3] = {1804800u, 2419200u, 3187200u};
+uint32_t gClusterMaxKHz[3] = {1804800u, 2419200u, 3187200u};
+unsigned gClusterDownCnt[3] = {0, 0, 0};
+volatile uint32_t gTouchBoostWindows = 0;
+uint8_t gLastBusyPct[3] = {0, 0, 0};
+bool gDvfsThreadStarted = false;
+
+void voteDomainCap(unsigned d, uint32_t capKHz) {
     Window &w = gDomain[d];
+    if (!w.va || !(rd32(w.va, kRegEnable) & 1)) return;
     uint32_t khz = 0;
-    const uint32_t saved=gCapKHz;
-    if((standby254 || gIdleLow) && (!saved || saved>1200000u))gCapKHz=1200000u;
-    if(gThermTier == 2 && (!gCapKHz || gCapKHz > 1200000u)) gCapKHz = 1200000u;
-    else if(gThermTier == 1 && d >= 1 && (!gCapKHz || gCapKHz > 1800000u)) gCapKHz = 1800000u;
-    int level = pickLevel(w.va, true, &khz, nullptr);
-    gCapKHz=saved;
+    const uint32_t saved = gCapKHz;
+    uint32_t eff = saved;
+    if (capKHz && (!eff || eff > capKHz)) eff = capKHz;
+    if (standby254) {
+        uint32_t sb = (d == 0) ? 350000u : 750000u;
+        if (!eff || eff > sb) eff = sb;
+    }
+    if (gThermTier == 2 && (!eff || eff > 1200000u)) eff = 1200000u;
+    else if (gThermTier == 1 && d >= 1 && (!eff || eff > 1800000u)) eff = 1800000u;
+    gCapKHz = eff;
+    int level = pickLevel(w.va, d != 2, &khz, nullptr);
+    gCapKHz = saved;
     if (level < 0) return;
-    if(w.voted<0)w.preKHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
+    if (w.voted < 0) {
+        w.preKHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
+        uint32_t maxK = 0;
+        const uint32_t sv2 = gCapKHz; gCapKHz = 0;
+        (void)pickLevel(w.va, d != 2, &maxK, nullptr);
+        gCapKHz = sv2;
+        if (maxK) gClusterMaxKHz[d] = maxK;
+    }
+    if (w.voted == level) return;
     wr32(w.va, kRegPerfState, (uint32_t)level);
     if (rd32(w.va, kRegDcvsCtrl) & 1)
         for (unsigned c = 1; c < kDomainCpus[d]; ++c) wr32(w.va, kRegPerfState + c * 4, (uint32_t)level);
     w.voted = level;
     w.votedKHz = khz;
+}
+
+void voteDomain(unsigned d) {
+    voteDomainCap(d, gClusterTargetKHz[d]);
 }
 
 void refreshRow() {
@@ -175,17 +217,107 @@ void refreshRow() {
         if (!w.va) {n += (unsigned)snprintf(out + n, cap - n, " d%u:-", d); continue;}
         uint32_t enable = rd32(w.va, kRegEnable) & 1, state = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz / 1000;
         if (w.voted >= 0)
-            n += (unsigned)snprintf(out + n, cap - n, " d%u:%u/%u", d, state, w.votedKHz / 1000);
+            n += (unsigned)snprintf(out + n, cap - n, " d%u:%u/%u(%u%%)", d, state, w.votedKHz / 1000, gLastBusyPct[d]);
         else
             n += (unsigned)snprintf(out + n, cap - n, " d%u:e%u/%u", d, enable, state);
     }
     if (gThermValidCnt && n < cap)
-        n += (unsigned)snprintf(out + n, cap - n, " t%d.%d(%u) th%d %s",
+        n += (unsigned)snprintf(out + n, cap - n, " t%d.%d th%d %s",
                                 gMaxDeciC / 10, (gMaxDeciC < 0 ? -gMaxDeciC : gMaxDeciC) % 10,
-                                gThermValidCnt, gThermTier, gIdleLow ? "idle" : "act");
-    else if (n < cap)
-        n += (unsigned)snprintf(out + n, cap - n, " t:na %s", gIdleLow ? "idle" : "act");
+                                gThermTier, standby254 ? "sb" : (gIdleLow ? "idle" : "act"));
+}
 
+static void dvfsLoop(void *, wait_result_t) {
+    IOSleep(45000); // boot guard: keep full speed until SpringBoard is live
+    natural_t prevTicks[8][CPU_STATE_MAX] = {};
+    bool havePrev = false;
+    for (;;) {
+        IOSleep(25);
+        if (gMode != 3 || !gLock) { IOSleep(200); continue; }
+
+        uint64_t clBusy[3] = {0, 0, 0}, clTot[3] = {0, 0, 0};
+        unsigned clMaxPct[3] = {0, 0, 0};
+        int maxc = ml_get_max_cpu_number();
+        if (maxc > 7) maxc = 7;
+        for (unsigned d = 0; d < 3; ++d) {
+            unsigned c0 = kClusterFirstCpu[d];
+            for (unsigned c = 0; c < kDomainCpus[d]; ++c) {
+                int cpu = (int)(c0 + c);
+                if (cpu > maxc) continue;
+                processor_t pr = processor_array[cpu];
+                if (!pr) continue;
+                natural_t cur[CPU_STATE_MAX] = {};
+                processor_cpu_load_info(pr, cur);
+                if (havePrev) {
+                    uint32_t du = (uint32_t)(cur[CPU_STATE_USER]   - prevTicks[cpu][CPU_STATE_USER]);
+                    uint32_t ds = (uint32_t)(cur[CPU_STATE_SYSTEM] - prevTicks[cpu][CPU_STATE_SYSTEM]);
+                    uint32_t dn = (uint32_t)(cur[CPU_STATE_NICE]   - prevTicks[cpu][CPU_STATE_NICE]);
+                    uint32_t di = (uint32_t)(cur[CPU_STATE_IDLE]   - prevTicks[cpu][CPU_STATE_IDLE]);
+                    uint64_t cb = (uint64_t)du + ds + dn;
+                    uint64_t ct = cb + di;
+                    clBusy[d] += cb;
+                    clTot[d] += ct;
+                    if (ct) {
+                        unsigned cpct = (unsigned)((cb * 100ull) / ct);
+                        if (cpct > clMaxPct[d]) clMaxPct[d] = cpct;
+                    }
+                }
+                for (unsigned k = 0; k < CPU_STATE_MAX; ++k) prevTicks[cpu][k] = cur[k];
+            }
+        }
+        if (!havePrev) { havePrev = true; continue; }
+
+        uint32_t tb = __atomic_load_n(&gTouchBoostWindows, __ATOMIC_ACQUIRE);
+        if (tb > 0) __atomic_sub_fetch(&gTouchBoostWindows, 1u, __ATOMIC_RELAXED);
+
+        IOLockLock(gLock);
+        bool allIdle = true;
+        for (unsigned d = 0; d < 3; ++d) {
+            Window &w = gDomain[d];
+            if (!w.va || !(rd32(w.va, kRegEnable) & 1)) continue;
+            unsigned avgPct = clTot[d] ? (unsigned)((clBusy[d] * 100ull) / clTot[d]) : 0u;
+            unsigned pct = clMaxPct[d] > avgPct ? clMaxPct[d] : avgPct;
+            gLastBusyPct[d] = (uint8_t)pct;
+            if (pct >= 15u) allIdle = false;
+
+            uint32_t cur = w.votedKHz ? w.votedKHz : gClusterMaxKHz[d];
+            uint32_t want = cur;
+            if (standby254) {
+                want = (d == 0) ? 350000u : 750000u;
+                gClusterDownCnt[d] = 0;
+            } else if (pct >= 60u) {
+                want = gClusterMaxKHz[d];
+                gClusterDownCnt[d] = 0;
+            } else if (pct >= 15u) {
+                uint32_t scaled = (uint32_t)((uint64_t)cur * pct / 70u);
+                if (scaled > gClusterMaxKHz[d]) scaled = gClusterMaxKHz[d];
+                if (scaled < kClusterFloorKHz[d]) scaled = kClusterFloorKHz[d];
+                if (scaled >= cur) {
+                    want = scaled;
+                    gClusterDownCnt[d] = 0;
+                } else if (++gClusterDownCnt[d] >= 6u) {
+                    want = scaled;
+                    gClusterDownCnt[d] = 0;
+                }
+            } else {
+                if (++gClusterDownCnt[d] >= 6u) {
+                    // smooth step down toward floor
+                    uint32_t step = (cur > kClusterFloorKHz[d] + 350000u) ? (cur - 350000u) : kClusterFloorKHz[d];
+                    want = step;
+                    gClusterDownCnt[d] = 0;
+                }
+            }
+            if (!standby254 && tb > 0 && kClusterBoostKHz[d] && want < kClusterBoostKHz[d]) {
+                want = kClusterBoostKHz[d];
+                gClusterDownCnt[d] = 0;
+            }
+            gClusterTargetKHz[d] = want;
+            voteDomainCap(d, want);
+        }
+        gIdleLow = allIdle && (tb == 0);
+        refreshRow();
+        IOLockUnlock(gLock);
+    }
 }
 }
 
@@ -195,6 +327,11 @@ extern "C" void sheng_cpufreq_poll(void) {
     int oldTier = gThermTier;
     pollTsens();
     bool tierChanged = (gThermTier != oldTier);
+    if (gMode == 3 && !gDvfsThreadStarted) {
+        gDvfsThreadStarted = true;
+        thread_t th = nullptr;
+        if (kernel_thread_start(dvfsLoop, nullptr, &th) == KERN_SUCCESS) thread_deallocate(th);
+    }
     for (unsigned d = 0; d < 3; ++d) {
         Window &w = gDomain[d];
         bool wanted = gMode >= 3 || (gMode == 2 && d == 0);
@@ -205,20 +342,27 @@ extern "C" void sheng_cpufreq_poll(void) {
     IOLockUnlock(gLock);
 }
 
-extern "C" void y700_cpufreq_set_idle(bool idle) {
-    if (gMode != 3 || !gLock) return;
-    IOLockLock(gLock);
-    if (gIdleLow != idle) {
-        gIdleLow = idle;
-        for (unsigned d = 0; d < 3; ++d) {
-            Window &w = gDomain[d];
-            if (!w.va) continue;
-            if (rd32(w.va, kRegEnable) & 1) voteDomain(d);
-            else w.voted = -1;
+extern "C" void y700_cpufreq_touch_boost(void) {
+    uint32_t prev = __atomic_exchange_n(&gTouchBoostWindows, 8u, __ATOMIC_ACQ_REL); // 8 * 25ms = 200ms
+    if (prev == 0 && gMode == 3 && gLock && !standby254) {
+        if (IOLockTryLock(gLock)) {
+            for (unsigned d = 0; d < 3; ++d) {
+                if (gDomain[d].va && kClusterBoostKHz[d] > gClusterTargetKHz[d]) {
+                    gClusterTargetKHz[d] = kClusterBoostKHz[d];
+                    gClusterDownCnt[d] = 0;
+                    voteDomainCap(d, kClusterBoostKHz[d]);
+                }
+            }
+            gIdleLow = false;
+            IOLockUnlock(gLock);
         }
-        refreshRow();
     }
-    IOLockUnlock(gLock);
+}
+extern "C" void y700_cpufreq_set_tier(int tier) {
+    if (tier >= 3) y700_cpufreq_touch_boost();
+}
+extern "C" void y700_cpufreq_set_idle(bool idle) {
+    if (!idle) y700_cpufreq_touch_boost();
 }
 extern "C" void y700_standby254(bool low) {
     if(gMode!=3 || !gLock)return;

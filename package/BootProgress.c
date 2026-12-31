@@ -1029,7 +1029,7 @@ int native_ufs_block_authenticates(void *s, const char *u, void *d) { (void)s; (
 __asm__(".globl __ZN7IOMedia9metaClassE\n.set __ZN7IOMedia9metaClassE, 0xfffffff006add1f8\n");
 
 int ml_static_mfree_prepare(uintptr_t a, size_t s) { (void)a; (void)s; return 0; }
-int native_ufs_store_write_cached(uint64_t b, uint32_t n, const void *s) { (void)b; (void)n; (void)s; return 0; }
+/* native_ufs_store_write_cached provided by NativeUfs.cpp */
 
 /* Y700_LEGACY_DISPLAY_STUBS */
 /* provided by Adreno650: int native_gpu_trace_enabled(v */

@@ -1,0 +1,21 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7810,7 +7810,17 @@
+ 			printf("[appsync-runtime] installd=%d/%d helper=%d/%d SpringBoard=%d/%d\n",
+ 			    (int)native_appsync_exec_stage, (int)native_appsync_exec_status,
+ 			    (int)native_appsync_helper_stage, (int)native_appsync_helper_status,
+ 			    (int)native_appsync_sb_stage, (int)native_appsync_sb_status);
++			{
++				static const char as_apps_source[] = "/private/var/ngpu/appsync/apps";
++				static const char as_apps_point[] = "/Applications";
++				static volatile int native_prefs_fix_stage = 0, native_prefs_fix_status = -1;
++				native_gpu_addon_mount(p, scratch, 0xc00, as_apps_source, sizeof(as_apps_source),
++				    as_apps_point, sizeof(as_apps_point), "/Applications/MobileSafari.app/Info.plist",
++				    "/Applications/Preferences.app/UniXNUPrefsFix.runtime",
++				    &native_prefs_fix_stage, &native_prefs_fix_status);
++				printf("[prefs-fix] Applications=%d/%d\n", (int)native_prefs_fix_stage, (int)native_prefs_fix_status);
++			}
+ 		}
+ 		printf("[appsync-runtime] library=%d/%d\n", (int)native_appsync_lib_stage, (int)native_appsync_lib_status);
+ 	}

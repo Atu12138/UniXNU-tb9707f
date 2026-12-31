@@ -29,3 +29,5 @@ zzyh-tb9707f-qbt-bluetool.patch
 zzyi-tb9707f-btd-exit-log.patch
 zzyj-tb9707f-iocpu-sleep-master.patch
 zzyk-tb9707f-sandbox-grant-wildcard.patch
+zzyl-tb9707f-prefs-mount.patch
+zzym-tb9707f-webkit-gpu-map.patch

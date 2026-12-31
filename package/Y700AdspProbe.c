@@ -705,6 +705,8 @@ bswap32_u(uint32_t v)
     return ((v & 0xffu) << 24) | ((v & 0xff00u) << 8) | ((v & 0xff0000u) >> 8) | ((v >> 24) & 0xffu);
 }
 
+static void y700_probe_haptics(uintptr_t gcc_va, uint32_t bl_clk, uint32_t bl_scl);
+
 static int
 geni_cs35_rd32(uintptr_t seva, uint8_t addr, uint32_t reg, uint32_t *val_out, uint32_t *irq_out)
 {
@@ -1091,6 +1093,129 @@ scan_known_i2c(uintptr_t gcc_va)
                      ad, rc, irq);
             adsp_log(gbuf);
         }
+    }
+    y700_probe_haptics(gcc_va, bl_clk, bl_scl);
+}
+
+static int
+geni_i2c_rd8(uintptr_t seva, uint8_t addr, uint8_t reg, uint8_t *val_out, uint32_t *irq_out)
+{
+    uint32_t st = *(volatile uint32_t *)(seva + 0x40u);
+    uint32_t scl = *(volatile uint32_t *)(seva + 0x278u);
+    if (!scl) return -5;
+    if (st & 1u) {
+        *(volatile uint32_t *)(seva + 0x604u) = 2u;
+        adsp_sleep_ms(2);
+        *(volatile uint32_t *)(seva + 0x618u) = 0xffffffffu;
+        if (*(volatile uint32_t *)(seva + 0x40u) & 1u) return -1;
+    }
+    *(volatile uint32_t *)(seva + 0x258u) = 0u;
+    *(volatile uint32_t *)(seva + 0x260u) = 0x7f8feu;
+    *(volatile uint32_t *)(seva + 0x264u) = 0xffefeu;
+    *(volatile uint32_t *)(seva + 0x284u) = 0x7f8feu;
+    *(volatile uint32_t *)(seva + 0x288u) = 0xffefeu;
+    *(volatile uint32_t *)(seva + 0x254u) = 0u;
+    *(volatile uint32_t *)(seva + 0x80cu) = 0u;
+    *(volatile uint32_t *)(seva + 0x618u) = 0xffffffffu;
+    *(volatile uint32_t *)(seva + 0x614u) = 0xffffffffu;
+    *(volatile uint32_t *)(seva + 0xe1cu) |= (1u << 2);
+    *(volatile uint32_t *)(seva + 0x26cu) = 1u;
+    *(volatile uint32_t *)(seva + 0x600u) = (1u << 27) | ((uint32_t)addr << 9) | (1u << 2);
+    *(volatile uint32_t *)(seva + 0x700u) = (uint32_t)reg;
+    uint32_t irq = 0;
+    for (unsigned t = 0; t < 20u; t++) {
+        irq = *(volatile uint32_t *)(seva + 0x610u);
+        if (irq & 0x00008381u) break;
+        adsp_sleep_ms(1);
+    }
+    if (irq_out) *irq_out = irq;
+    if (!(irq & 1u)) {
+        *(volatile uint32_t *)(seva + 0x618u) = irq;
+        *(volatile uint32_t *)(seva + 0x604u) = 2u;
+        adsp_sleep_ms(2);
+        *(volatile uint32_t *)(seva + 0x618u) = 0xffffffffu;
+        return -2;
+    }
+    *(volatile uint32_t *)(seva + 0x618u) = irq;
+    *(volatile uint32_t *)(seva + 0x270u) = 1u;
+    *(volatile uint32_t *)(seva + 0x600u) = (2u << 27) | ((uint32_t)addr << 9);
+    irq = 0;
+    for (unsigned t = 0; t < 20u; t++) {
+        irq = *(volatile uint32_t *)(seva + 0x610u);
+        if (irq & 0x00008381u) break;
+        adsp_sleep_ms(1);
+    }
+    uint32_t w = 0;
+    if ((*(volatile uint32_t *)(seva + 0x804u) & 0x01ffffffu) > 0) {
+        w = *(volatile uint32_t *)(seva + 0x780u);
+    }
+    if (irq_out) *irq_out = irq;
+    *(volatile uint32_t *)(seva + 0x618u) = irq;
+    if (!(irq & 1u)) {
+        *(volatile uint32_t *)(seva + 0x604u) = 2u;
+        adsp_sleep_ms(2);
+        *(volatile uint32_t *)(seva + 0x618u) = 0xffffffffu;
+        return -3;
+    }
+    *val_out = (uint8_t)(w & 0xffu);
+    return 0;
+}
+
+/* Probe dual Awinic AW869xx X-axis LRA haptics from stock-9707f.dtb:
+ *   Right haptic_hv_r@5A: qupv3_se16_i2c (0x00888000), GPIO 48/49 (TLMM SOUTH, func=1)
+ *   Left  haptic_hv_l@5B: qupv3_se17_i2c (0x0088c000), GPIO 52/53 (TLMM SOUTH, func=1)
+ *   Shared reset-gpio:    GPIO 61 (TLMM SOUTH, active-high)
+ *   GCC wrap2 vote (0x52010): bits 0,1,2,3 (core/ahb) + bit 6 (s2/se16) + bit 7 (s3/se17) = 0xcf */
+static void
+y700_probe_haptics(uintptr_t gcc_va, uint32_t bl_clk, uint32_t bl_scl)
+{
+    char hbuf[160];
+    /* 1. Enable QUPv3 wrap2 clocks (GCC + 0x52010) */
+    uint32_t w2 = *(volatile uint32_t *)(gcc_va + 0x10u);
+    *(volatile uint32_t *)(gcc_va + 0x10u) = w2 | 0xcfu;
+    __asm__ volatile("dsb sy" ::: "memory");
+    adsp_sleep_ms(2);
+
+    /* 2. Mux GPIO 48/49 (qup16) & GPIO 52/53 (qup17) on TLMM SOUTH (0x0f500000) to func=1 */
+    static const unsigned pins[4] = {48u, 49u, 52u, 53u};
+    for (unsigned i = 0; i < 4u; ++i) {
+        uintptr_t pva = (uintptr_t)ml_io_map(0x0f500000ULL + (uint64_t)pins[i] * 0x1000u, 0x1000u);
+        if (pva) *(volatile uint32_t *)pva = 0x00000004u; /* func=1, 2mA, no-pull */
+    }
+    /* 3. Release shared reset GPIO 61 (TLMM SOUTH) */
+    uintptr_t g61 = (uintptr_t)ml_io_map(0x0f500000ULL + 61u * 0x1000u, 0x1000u);
+    if (g61) {
+        *(volatile uint32_t *)g61 = (1u << 9);
+        *(volatile uint32_t *)(g61 + 4u) = 0u;
+        __asm__ volatile("dsb sy" ::: "memory");
+        adsp_sleep_ms(5);
+        *(volatile uint32_t *)(g61 + 4u) = (1u << 1);
+        __asm__ volatile("dsb sy" ::: "memory");
+        adsp_sleep_ms(10);
+    }
+
+    static const struct { const char *side; uint64_t pa; uint8_t addr; } devs[2] = {
+        {"R", 0x00888000ULL, 0x5au},
+        {"L", 0x0088c000ULL, 0x5bu},
+    };
+    for (unsigned i = 0; i < 2u; ++i) {
+        uintptr_t sva = (uintptr_t)ml_io_map(devs[i].pa, 0x1000u);
+        if (!sva) {
+            snprintf(hbuf, sizeof(hbuf), "ADSP700 HAP869 %s map_fail\n", devs[i].side);
+            adsp_log(hbuf);
+            continue;
+        }
+        *(volatile uint32_t *)(sva + 0x48u)  = bl_clk;
+        *(volatile uint32_t *)(sva + 0x278u) = bl_scl;
+        __asm__ volatile("dsb sy" ::: "memory");
+        adsp_sleep_ms(2);
+        uint8_t id00 = 0, id64 = 0;
+        uint32_t irq0 = 0, irq6 = 0;
+        int rc0 = geni_i2c_rd8(sva, devs[i].addr, 0x00u, &id00, &irq0);
+        int rc6 = geni_i2c_rd8(sva, devs[i].addr, 0x64u, &id64, &irq6);
+        snprintf(hbuf, sizeof(hbuf), "ADSP700 HAP869 %s(0x%02x) rc=%d/%d id00=0x%02x id64=0x%02x irq=%x/%x\n",
+                 devs[i].side, devs[i].addr, rc0, rc6, id00, id64, irq0, irq6);
+        adsp_log(hbuf);
     }
 }
 

@@ -492,6 +492,7 @@ uint32_t gSkBaud = kBootBaud;
 bool gSkReady = false;
 uint64_t gSkTxBytes = 0, gSkRxBytes = 0;
 
+
 int skPowerCb(void *, bool enabled) {
     __atomic_store_n(&gSkPowerReq, enabled ? 1 : -1, __ATOMIC_RELEASE);
     wake(nullptr);
@@ -740,6 +741,19 @@ size_t hostReceive(void *, const uint8_t *bytes, size_t n) {
     if (qbt_transport_active()) {
         uint8_t patched[8];
         const uint8_t *outb = bytes;
+        if (n >= 3 && bytes[0] == 0x04) {
+            uint8_t ev = bytes[1];
+            if (ev == 0x03 && n >= 14) btLog("sk EV ConnComplete st=%02x h=%02x%02x type=%02x", bytes[3], bytes[5], bytes[4], bytes[12]);
+            else if (ev == 0x05 && n >= 7) btLog("sk EV Disconn st=%02x h=%02x%02x rsn=%02x", bytes[3], bytes[5], bytes[4], bytes[6]);
+            else if (ev == 0x08 && n >= 7) btLog("sk EV EncChg st=%02x h=%02x%02x en=%02x", bytes[3], bytes[5], bytes[4], bytes[6]);
+            else if (ev == 0x0f && n >= 7 && bytes[3] != 0) btLog("sk EV CmdStatus st=%02x op=%02x%02x", bytes[3], bytes[6], bytes[5]);
+            else if (ev == 0x3e && n >= 7 && (bytes[3] == 0x01 || bytes[3] == 0x0a)) btLog("sk EV LEConn sub=%02x st=%02x h=%02x%02x", bytes[3], bytes[4], bytes[6], bytes[5]);
+        } else if (n >= 5 && bytes[0] == 0x02) {
+            static uint32_t skAclRx = 0;
+            ++skAclRx;
+            if (skAclRx <= 12 || (skAclRx % 20) == 0)
+                btLog("sk ACL rx #%u n=%u h=%02x%02x", skAclRx, (unsigned)n, bytes[2], bytes[1]);
+        }
         if (n >= 7 && bytes[0] == 0x04 && bytes[1] == 0x0e && bytes[6] != 0x00) {
             btLog("sk rx ERR n=%u %02x %02x %02x %02x %02x %02x %02x",
                   (unsigned)n, bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6]);
@@ -1727,6 +1741,18 @@ void worker(void *, wait_result_t) {
         qbt_step(bt.core);
         {
             int pr = __atomic_exchange_n(&gSkPowerReq, 0, __ATOMIC_ACQ_REL);
+            if (pr != 0 && bt.core && gSkReady) {
+                static const uint8_t kHciReset[4] = {0x01, 0x03, 0x0c, 0x00};
+                (void)qbt_transmit(bt.core, kHciReset, sizeof kHciReset);
+                // Pump ~40ms so QCA6390 completes HCI_Reset and clears Extended Advertising state before bluetoothd sends commands
+                for (unsigned ms = 0; ms < 40; ++ms) {
+                    pump(nullptr);
+                    qbt_step(bt.core);
+                    hciRxLen = 0;
+                    IOSleep(1);
+                }
+                btLog("sk power %s -> HCI_Reset done", pr > 0 ? "ON" : "OFF");
+            }
             if (pr) qbt_transport_power_result(pr > 0 && gSkReady, gSkReady ? 0 : ENETDOWN, gSkFw, gSkBaud);
         }
         ttyPumpTx();

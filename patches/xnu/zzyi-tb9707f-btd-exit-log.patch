@@ -1,7 +1,7 @@
 diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
 --- a/bsd/kern/kern_exit.c
 +++ b/bsd/kern/kern_exit.c
-@@ -1610,6 +1610,19 @@
+@@ -1610,6 +1610,34 @@
  	p->p_lflag |= jetsam_flags;
  
  	proc_transend(p, 1);
@@ -9,7 +9,7 @@ diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
 +	if (strncmp(p->p_comm, "bluetoothd", 10) == 0 || strncmp(p->p_comm, "BlueTool", 8) == 0 || strncmp(p->p_comm, "Widget", 6) == 0 || strncmp(p->p_comm, "chrono", 6) == 0 || strncmp(p->p_comm, "Poster", 6) == 0 || strncmp(p->p_comm, "SpringBoard", 11) == 0 || strncmp(p->p_comm, "backboardd", 10) == 0) {
 +		extern size_t qcom_usb_debug_enqueue(const void *, size_t) __attribute__((weak_import));
 +		if (qcom_usb_debug_enqueue) {
-+			char _ebuf[160];
++			char _ebuf[200];
 +			unsigned _ns = (exit_reason != OS_REASON_NULL) ? exit_reason->osr_namespace : 0;
 +			uint64_t _cd = (exit_reason != OS_REASON_NULL) ? exit_reason->osr_code : 0;
 +			int _en = snprintf(_ebuf, sizeof(_ebuf),
@@ -17,8 +17,22 @@ diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
 +			    p->p_comm, proc_getpid(p), rv, WTERMSIG(rv), WEXITSTATUS(rv),
 +			    _ns, (unsigned long long)_cd);
 +			if (_en > 0) qcom_usb_debug_enqueue(_ebuf, (size_t)_en);
++			if (strncmp(p->p_comm, "bluetoothd", 10) == 0 && WTERMSIG(rv) == 11) {
++				extern kern_return_t thread_getstatus(thread_t, int, thread_state_t, mach_msg_type_number_t *);
++				uint64_t _ts[34] = {0};
++				mach_msg_type_number_t _tc = 68;
++				uint64_t _es[2] = {0};
++				mach_msg_type_number_t _ec = 4;
++				(void)thread_getstatus(current_thread(), 6, (thread_state_t)_ts, &_tc);
++				(void)thread_getstatus(current_thread(), 7, (thread_state_t)_es, &_ec);
++				int _rn = snprintf(_ebuf, sizeof(_ebuf),
++				    "[btd-sig11] pc=0x%llx lr=0x%llx sp=0x%llx x0=0x%llx far=0x%llx esr=0x%x\n",
++				    (unsigned long long)_ts[32], (unsigned long long)_ts[30],
++				    (unsigned long long)_ts[31], (unsigned long long)_ts[0],
++				    (unsigned long long)_es[0], (unsigned)(_es[1] & 0xffffffffu));
++				if (_rn > 0) qcom_usb_debug_enqueue(_ebuf, (size_t)_rn);
++			}
 +		}
 +	}
  
  	proc_prepareexit(p, rv, perf_notify);
- 

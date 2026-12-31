@@ -52,7 +52,7 @@ void native_battery_static_init(void) __asm__("__GLOBAL__sub_I_NativeBattery.cpp
 #define BAT_IMA_TRIES 8u
 
 struct battery_sample {
-    unsigned percent, stage, charge_enable, wd_cfg, soc_raw, temp_step;
+    unsigned percent, raw_percent, stage, charge_enable, wd_cfg, soc_raw, temp_step;
     int voltage_mv, current_ma, temp_centi_c, temp_error;
     bool present, external, charging, full, temp_valid, temp_sram;
 };
@@ -70,6 +70,12 @@ volatile unsigned native_battery_match;
 static volatile uint32_t *gCore, *gCnfg;
 static uint32_t gApids;
 static volatile uint32_t *gFgSoc, *gFgInfo, *gFgMemIf, *gChgr, *gBatIf, *gUsbIn, *gMisc, *gFgMemIfCh;
+static volatile uint32_t *gChgrCh, *gUsbInCh, *gMiscCh;
+static volatile uint32_t *gPdPhy, *gPdPhyCh;
+static uint8_t gLastIclReg, gLastFccReg;
+static int gChgrOwner = -1, gUsbInOwner = -1, gPdOwner = -1;
+static unsigned gPdMv = 5000u;
+static bool gPdTried = false;
 
 static volatile uint32_t *page_of(uint64_t phys) {
     uint64_t page = ml_io_map(phys & ~0xFFFull, 0x1000);
@@ -230,11 +236,12 @@ static int sample_now(battery_sample *s) {
 
     s->soc_raw = soc[0];
     s->voltage_mv = battery_voltage_uv(vbat) / 1000;
-    s->percent = battery_percent(soc[0]);
-    if (s->percent <= 5 && s->voltage_mv >= 3350) {
-        int mv = s->voltage_mv > 4350 ? 4350 : s->voltage_mv;
-        unsigned v_pct = (unsigned)((mv - 3300) * 90 / 1050 + 6);
-        if (v_pct > s->percent) s->percent = v_pct;
+    s->raw_percent = battery_percent(soc[0]);
+    s->percent = s->raw_percent;
+    if (s->raw_percent == 0 && s->voltage_mv >= 3450) {
+        unsigned v_pct = (unsigned)((s->voltage_mv - 3400) / 100 + 1);
+        if (v_pct > 10) v_pct = 10;
+        s->percent = v_pct;
     }
     s->current_ma = -battery_current_ua(ibat) / 1000;
     s->stage = stage & 7u;
@@ -242,8 +249,8 @@ static int sample_now(battery_sample *s) {
     s->wd_cfg = wd;
     s->external = (usbin & BAT_SMB_USBIN_PLUGIN) != 0;
     s->present = (batif & BAT_SMB_BATT_MISSING) == 0;
-    s->charging = battery_charging(s->stage) && s->external;
-    s->full = s->stage == BAT_SMB_STAGE_TERMINATE;
+    s->full = (s->stage == BAT_SMB_STAGE_TERMINATE) && s->external && s->present;
+    s->charging = battery_charging(s->stage) && s->external && !s->full && (s->charge_enable != 0);
     s->temp_valid = false;
     s->temp_sram = false;
     s->temp_step = 0;
@@ -286,12 +293,12 @@ void NativeBattery::update(const battery_sample &s) {
     setExternalConnected(s.external);
     setExternalChargeCapable(s.external);
     setIsCharging(s.charging);
-    setCurrentCapacity(s.present ? s.percent : 0);
-    setMaxCapacity(100);
+    setCurrentCapacity((s.percent * BAT_DESIGN_MAH + 50u) / 100u);
+    setMaxCapacity(BAT_DESIGN_MAH);
     setVoltage(s.voltage_mv > 0 ? (unsigned)s.voltage_mv : 0);
     setAmperage(s.current_ma);
-    setAtWarnLevel(s.percent <= 20);
-    setAtCriticalLevel(s.percent <= 5);
+    setAtWarnLevel(s.present && s.raw_percent <= 20);
+    setAtCriticalLevel(s.present && s.raw_percent <= 5);
     unsigned minutes = BAT_TIME_UNKNOWN;
     int magnitude = s.current_ma < 0 ? -s.current_ma : s.current_ma;
     if (s.present && magnitude > 20) {
@@ -358,9 +365,11 @@ static void publish_row(const battery_sample &s) {
     } else {
         snprintf(source, sizeof source, "err(%u,%d)", s.temp_step, s.temp_error);
     }
-    snprintf(native_battery_row, sizeof native_battery_row, "%u%%(r%u) %dmV %dmA %s stg%u en%u ext%u bat%u wd53=%02x t:%s%s",
+    snprintf(native_battery_row, sizeof native_battery_row, "%u%%(r%u) %dmV %dmA %s stg%u en%u ext%u bat%u wd53=%02x t:%s%s e%d/%d i%u/f%u pd%d/%u",
              s.percent, s.soc_raw, s.voltage_mv, s.current_ma, s.temp_valid ? temperature : "n/a", s.stage, s.charge_enable,
-             s.external, s.present, s.wd_cfg, source, s.charging ? " chg" : "");
+             s.external, s.present, s.wd_cfg, source, s.charging ? " chg" : "",
+             gChgrOwner, gUsbInOwner, (unsigned)gLastIclReg * 50u, (unsigned)gLastFccReg * 50u,
+             gPdOwner, gPdMv / 1000u);
 }
 
 // The interleaved-memory status registers, once per distinct failure: which step stopped the SRAM temperature read and
@@ -431,6 +440,87 @@ static bool attach_battery(const battery_sample &sample) {
 
 // The first sample runs here, not in the late probe: nothing in that boot path may wait on the gauge or its memory
 // interface. A sample that fails is retried on the next pass.
+// PM8150B SMB5 Tier-1 fast charge: raise USBIN ICL (0x213:0x70) & FCC (0x210:0x61) to 3000mA (50mA/step)
+// while keeping AICL enabled and applying JEITA battery temperature gating (10..45 C).
+static void pdphy_try_9v(const battery_sample &s) {
+    if (!s.external) { gPdTried = false; gPdMv = 5000u; return; }
+    if (gPdTried || !gPdPhy || !gPdPhyCh) return;
+    const bool tempOk = s.temp_valid && s.temp_centi_c >= 1000 && s.temp_centi_c <= 4500;
+    if (!tempOk) return;
+    gPdTried = true;
+    uint8_t en0 = 0, sts0 = 0;
+    (void)read8(gPdPhy, 0x41u, &en0);
+    (void)read8(gPdPhy, 0x42u, &sts0);
+    (void)write8(gPdPhyCh, 0x41u, 0x02u);
+    IOSleep(2);
+    (void)write8(gPdPhyCh, 0x41u, 0x00u);
+    (void)write8(gPdPhyCh, 0x40u, 0x01u);
+    (void)write8(gPdPhyCh, 0x41u, 0x01u);
+    enum { PD_CAP, PD_ACC, PD_RDY } st = PD_CAP;
+    uint8_t msgId = 0;
+    for (unsigned elapsed = 0; elapsed < 1500u; elapsed += 10u) {
+        uint8_t rxSts = 0;
+        if (read8(gPdPhy, 0x42u, &rxSts) || !(rxSts & 0x80u)) {
+            IOSleep(10);
+            continue;
+        }
+        uint8_t sz = 0;
+        (void)read8(gPdPhy, 0x43u, &sz);
+        sz &= 0x3Fu;
+        uint8_t buf[32] = {};
+        for (uint8_t i = 0; i < sz && i < sizeof(buf); ++i) (void)read8(gPdPhy, 0x44u, &buf[i]);
+        (void)write8(gPdPhyCh, 0x40u, 0x01u);
+        if (sz < 2u) continue;
+        uint16_t hdr = (uint16_t)(buf[0] | ((uint16_t)buf[1] << 8));
+        uint8_t type = hdr & 0x1Fu, cnt = (hdr >> 12) & 0x07u, rev = (hdr >> 6) & 0x03u;
+        if (st == PD_CAP) {
+            if (type != 0x01u || cnt == 0u) continue;
+            uint32_t rdo = 0;
+            for (uint8_t i = 0; i < cnt && i < 7u && (unsigned)(2 + i * 4 + 3) < sz; ++i) {
+                uint32_t pdo = (uint32_t)buf[2 + i * 4] | ((uint32_t)buf[3 + i * 4] << 8) |
+                               ((uint32_t)buf[4 + i * 4] << 16) | ((uint32_t)buf[5 + i * 4] << 24);
+                if ((pdo >> 30) != 0u) continue;
+                if (((pdo >> 10) & 0x3FFu) * 50u != 9000u) continue;
+                uint32_t ma = (pdo & 0x3FFu) * 10u;
+                uint32_t code = (ma < 3000u ? ma : 3000u) / 10u;
+                rdo = ((uint32_t)(i + 1u) << 28) | (1u << 25) | (1u << 24) | (code << 10) | code;
+                break;
+            }
+            if (!rdo) break;
+            uint16_t txh = (uint16_t)(0x02u | ((rev & 3u) << 6) | ((msgId++ & 7u) << 9) | (1u << 12));
+            uint8_t out[6] = {(uint8_t)txh, (uint8_t)(txh >> 8), (uint8_t)rdo, (uint8_t)(rdo >> 8),
+                              (uint8_t)(rdo >> 16), (uint8_t)(rdo >> 24)};
+            for (uint8_t i = 0; i < 6u; ++i) (void)write8(gPdPhyCh, 0x52u, out[i]);
+            (void)write8(gPdPhyCh, 0x51u, 4u);
+            (void)write8(gPdPhyCh, 0x50u, 0x02u);
+            st = PD_ACC;
+        } else if (st == PD_ACC) {
+            if (type == 0x03u && cnt == 0u) st = PD_RDY;
+            else if (type == 0x04u || type == 0x0Bu) break;
+        } else if (type == 0x05u && cnt == 0u) {
+            gPdMv = 9000u;
+            IOLog("NativeBattery: PD217 9V/3A contract active (en0=%02x sts0=%02x)\n", en0, sts0);
+            return;
+        }
+    }
+    gPdMv = 5000u;
+}
+
+static void smb5_fastchg_tick(const battery_sample &s) {
+    pdphy_try_9v(s);
+    if (!s.external) return;
+    uint8_t curIcl = 0, curFcc = 0;
+    if (gUsbIn) (void)read8(gUsbIn, 0x70u, &curIcl);
+    if (gChgr) (void)read8(gChgr, 0x61u, &curFcc);
+    const bool tempOk = s.temp_valid && s.temp_centi_c >= 1000 && s.temp_centi_c <= 4500;
+    const uint8_t wantIcl = 60u;                                             // 3000mA
+    const uint8_t wantFcc = tempOk ? (gPdMv >= 9000u ? 80u : 60u) : 20u;     // 4000mA (27W PD) or 3000mA (5V) in 10..45 C
+    if (gUsbInCh && curIcl < wantIcl) (void)write8(gUsbInCh, 0x70u, wantIcl);
+    if (gChgrCh && curFcc != wantFcc) (void)write8(gChgrCh, 0x61u, wantFcc);
+    if (gUsbIn) (void)read8(gUsbIn, 0x70u, &gLastIclReg);
+    if (gChgr) (void)read8(gChgr, 0x61u, &gLastFccReg);
+}
+
 static void battery_thread(void *argument, int result) {
     (void)argument;
     (void)result;
@@ -471,6 +561,7 @@ static void battery_thread(void *argument, int result) {
                         IOLog("NativeBattery: IOPMPowerSource match %u after %u s\n", found, seconds);
                     }
                 }
+                smb5_fastchg_tick(sample);
                 publish_row(sample);
                 if (changed) native_battery_changes = native_battery_changes + 1;
             }
@@ -507,6 +598,27 @@ static int map_hardware(void) {
         if (apid_of(BAT_PPID_FG_MEMIF, &apid)) return -6;
         gFgMemIfCh = page_of(SPMI_CHNLS + SPMI_CHNL_APID_STRIDE * apid);
         if (!gFgMemIfCh) return -7;
+        static const struct { uint32_t ppid; volatile uint32_t **ch; } wmap[] = {
+            {BAT_PPID_SMB_CHGR, &gChgrCh},
+            {BAT_PPID_SMB_USBIN, &gUsbInCh},
+            {BAT_PPID_SMB_MISC, &gMiscCh},
+        };
+        for (unsigned i = 0; i < sizeof(wmap) / sizeof(wmap[0]); ++i) {
+            uint32_t wapid = 0;
+            if (!apid_of(wmap[i].ppid, &wapid)) {
+                uint32_t own = gCnfg[(SPMI_CNFG_OWNER + 4 * wapid) / 4] & 7u;
+                if (wmap[i].ppid == BAT_PPID_SMB_CHGR) gChgrOwner = (int)own;
+                if (wmap[i].ppid == BAT_PPID_SMB_USBIN) gUsbInOwner = (int)own;
+                if (own == 0u) *wmap[i].ch = page_of(SPMI_CHNLS + SPMI_CHNL_APID_STRIDE * wapid);
+            }
+        }
+        uint32_t pdApid = 0;
+        if (!apid_of(BAT_PPID_PDPHY, &pdApid)) {
+            gPdPhy = page_of(SPMI_OBSRVR + SPMI_OBS_APID_STRIDE * pdApid);
+            uint32_t pdOwn = gCnfg[(SPMI_CNFG_OWNER + 4 * pdApid) / 4] & 7u;
+            gPdOwner = (int)pdOwn;
+            if (pdOwn == 0u) gPdPhyCh = page_of(SPMI_CHNLS + SPMI_CHNL_APID_STRIDE * pdApid);
+        }
     }
     return 0;
 }

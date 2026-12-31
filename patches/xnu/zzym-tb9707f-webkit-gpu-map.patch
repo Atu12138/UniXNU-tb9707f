@@ -1,0 +1,30 @@
+diff --git a/osfmk/kern/ipc_kobject.c b/osfmk/kern/ipc_kobject.c
+index f9a166f..5fdaa78 100644
+--- a/osfmk/kern/ipc_kobject.c
++++ b/osfmk/kern/ipc_kobject.c
+@@ -597,12 +597,19 @@ ipc_kobject_server_internal(
+ 	    idx != KOBJ_IDX_NOT_SET &&
+ 	    !bitstr_test(filter_mask, idx) &&
+ 	    mac_task_kobj_msg_evaluate != NULL) {
+-		/* Not in filter mask, evaluate policy. */
+-		kern_return_t kr = mac_task_kobj_msg_evaluate(curproc,
+-		    request_msgh_id, idx);
+-		if (kr != KERN_SUCCESS) {
+-			ipc_kobject_set_reply_error_status(reply, kr);
+-			goto skip_kobjcall;
++		/* Allow IOKit BO CPU map/unmap (2863/2864/2819/2853) on IOKit UserClient connections
++		 * for processes using NativeAdrenoMetal/Turnip (e.g. com.apple.WebKit.GPU). */
++		bool allow_iokit_map = (request_msgh_id == 2863 || request_msgh_id == 2864 ||
++		    request_msgh_id == 2819 || request_msgh_id == 2853) &&
++		    ip_kotype(req_hdr->msgh_remote_port) == IKOT_IOKIT_CONNECT;
++		if (!allow_iokit_map) {
++			/* Not in filter mask, evaluate policy. */
++			kern_return_t kr = mac_task_kobj_msg_evaluate(curproc,
++			    request_msgh_id, idx);
++			if (kr != KERN_SUCCESS) {
++				ipc_kobject_set_reply_error_status(reply, kr);
++				goto skip_kobjcall;
++			}
+ 		}
+ 	}
+ #endif /* CONFIG_MACF */

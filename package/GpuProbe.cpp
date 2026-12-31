@@ -750,7 +750,7 @@ extern "C" void native_gpu_freq_set_powered(int on) {
 extern "C" void native_gpu_freq_tick(unsigned now) {
     (void)now;
     static int on = -1;
-    if (on < 0) {unsigned v = 0; PE_parse_boot_argn("alioth-gpu-dynfreq", &v, sizeof v); on = v ? 1 : 0;}
+    if (on < 0) {unsigned v = 1; PE_parse_boot_argn("alioth-gpu-dynfreq", &v, sizeof v); on = v ? 1 : 0;}
     if (!on) return;
     if (!__atomic_load_n(&native_gpu_freq_powered, __ATOMIC_ACQUIRE)) return;
     if (!gColdOk || !native_gpu_gx.gx_on) return;
@@ -776,16 +776,20 @@ extern "C" void native_gpu_freq_tick(unsigned now) {
     native_gpu_freq[3] = native_gpu_freq[3] + 1;
     const uint32_t permille = ns ? (uint32_t)(busyNs * 1000 / ns) : 0;
     native_gpu_freq[2] = permille;
-    const unsigned floor = 3;                          /* 348 MHz, sheng's default floor */
+    const unsigned floor = 3;                          /* 441 MHz, safe floor */
     unsigned cur = native_gpu_freq[0] ? native_gpu_freq[0] : 7;
     unsigned want = cur;
-    if (permille >= 850) {
-        want = 7; down = 0;                            /* over 85 %: the top at once */
-    } else if (permille >= 500) {
-        const uint32_t need = (uint32_t)((uint64_t)kGpuMHz[cur] * permille / 500);
-        want = gpuLevelFor(need); down = 0;
-    } else if (++down >= 4 && cur > floor) {
-        want = cur - 1; down = 0;
+    if (permille >= 700) {
+        want = 7; down = 0;                            /* over 70 %: top 670 MHz immediately */
+    } else if (permille >= 450) {
+        const uint32_t need = (uint32_t)((uint64_t)kGpuMHz[cur] * permille / 450);
+        want = gpuLevelFor(need);
+        if (want <= cur && cur < 7) want = cur + 1;
+        down = 0;
+    } else if (permille >= 250) {
+        down = 0;                                      /* moderate load: hold level */
+    } else if (++down >= 8 && cur > floor) {
+        want = cur - 1; down = 0;                      /* 8 * 25ms = 200ms idle before step-down */
     }
     if (want < floor) want = floor;
     if (want != cur) (void)gpuVote(want);
@@ -831,8 +835,29 @@ static int naIdleLimit(unsigned usec) {
 }
 int naIdle(void *) { return naIdleLimit(100); }
 // Only the unlocked client wait may sleep longer, bounded by its remaining timeout.
+extern "C" bool native_adreno_fences(uint32_t *submitted, uint32_t *retired) __attribute__((weak_import));
 extern "C" int y700FenceIdle138(unsigned usec) {
     return naIdleLimit(usec > 400u ? 400u : usec);
+}
+extern "C" int y700FenceIdleChecked138(uint32_t fence, unsigned usec) {
+    if (usec > 4000u) usec = 4000u;
+    if (gIrqAttached && ml_get_interrupts_enabled() && !ml_at_interrupt_context() && get_preemption_level() == 0) {
+        const uint64_t t0 = naNow(nullptr);
+        assert_wait_timeout(event_t(&gIrqCount), THREAD_UNINT, usec, NSEC_PER_USEC);
+        uint32_t sub = 0, ret = 0;
+        if (&native_adreno_fences && (!native_adreno_fences(&sub, &ret) || fence > sub || ret >= fence)) {
+            clear_wait(current_thread(), THREAD_AWAKENED);
+            return 0;
+        }
+        thread_block(THREAD_CONTINUE_NULL);
+        const uint64_t dt = naNow(nullptr) - t0;
+        if (dt > native_gpu_idle_max_us) native_gpu_idle_max_us = dt > UINT32_MAX ? UINT32_MAX : (uint32_t)dt;
+        native_gpu_idle_sleeps = native_gpu_idle_sleeps + 1;
+    } else {
+        spinUs(20);
+        native_gpu_idle_spins = native_gpu_idle_spins + 1;
+    }
+    return 0;
 }
 void naProgress(uint32_t step) {native_gpu_step = 110 + step;}
 // No AHB fence status: the A650's GMU runs without IFPC here, so the GPU domain stays up and a WPTR write is not dropped.
@@ -1492,6 +1517,77 @@ void publishRow(const char *what) {
     changed();
 }
 
+extern "C" void ml_io_unmap(vm_offset_t, vm_size_t);
+extern "C" void kprintf(const char *, ...) __attribute__((format(printf, 1, 2)));
+static bool dramPageA650(uint64_t pa, uint32_t *out) {
+    const vm_offset_t page = ml_io_map_unmappable(vm_offset_t(pa), 0x1000, 0x7 /* VM_WIMG_IO */);
+    if (!page) return false;
+    for (unsigned i = 0; i < 1024; ++i) out[i] = reinterpret_cast<const volatile uint32_t *>(page)[i];
+    ml_io_unmap(page, 0x1000);
+    return true;
+}
+static bool gpuCopyPageA650(uint64_t src, uint64_t dst) {
+    uint32_t words[8] = {}, fence = 0, seen = 0;
+    if (AdrenoPM4Type7(0x75, 5, &words[0]) != AdrenoPM4Success) return false;
+    words[1] = 1024;
+    words[2] = uint32_t(src); words[3] = uint32_t(src >> 32);
+    words[4] = uint32_t(dst); words[5] = uint32_t(dst >> 32);
+    if (AdrenoPM4Type7(0x10, 0, &words[6]) != AdrenoPM4Success) return false;
+    return !gRing->submit(words, 7, &fence) && !gRing->wait(fence, &gClock, 200000, &seen);
+}
+static void coherenceProbeA650(NativeAdrenoVm *vm) {
+    if (!native_adreno_io_coherent || !vm || !gRing) return;
+    constexpr uint64_t kIova = 0x18000000;
+    constexpr size_t kBytes = 4 * 4096;
+    uint8_t *buf = static_cast<uint8_t *>(IOMallocAligned(kBytes, 4096));
+    NativeAdrenoMemory mem;
+    uint64_t handle = 0;
+    IOReturn st = buf ? mem.importTask(kernel_task, uint64_t(uintptr_t(buf)), kBytes, 40, kBytes) : kIOReturnNoMemory;
+    if (!st) st = vm->map(&mem, 0, kIova, 3, 1, 3, &handle);
+    uint64_t phys[4] = {};
+    for (size_t j = 0; !st && j < mem.spanCount(); ++j)
+        for (size_t at = 0; at < mem.spans()[j].bytes; at += 4096)
+            phys[(mem.spans()[j].offset + at) / 4096] = mem.spans()[j].physical + at;
+    static uint32_t words[1024];
+    unsigned dirtyLines = 0, rNew = 0, rOld = 0, wCpu = 0, wDram = 0, attempts = 0;
+    bool pass = false;
+    if (!st && phys[0] && phys[1] && phys[2] && phys[3]) {
+        volatile uint32_t *S = reinterpret_cast<volatile uint32_t *>(buf), *D = S + 1024, *R = S + 2048, *T = S + 3072;
+        bool dirty = false;
+        for (unsigned a = 0; a < 8 && !st && !dirty; ++a) {
+            attempts = a + 1;
+            for (unsigned i = 0; i < 1024; ++i) {S[i] = 0x11110000u | i; D[i] = 0; R[i] = 0x33330000u | i; T[i] = 0x44440000u | i;}
+            st = NativeAdrenoMaintainOwnedPages(buf, kBytes, NativeAdrenoCleanInvalidate);
+            for (unsigned i = 0; i < 1024; ++i) S[i] = 0x22220000u | i;
+            __asm__ volatile("dsb sy" ::: "memory");
+            dirtyLines = 0;
+            if (!st && dramPageA650(phys[0], words))
+                for (unsigned i = 0; i < 1024; i += 16) dirtyLines += words[i] == (0x11110000u | i);
+            dirty = dirtyLines >= 48;
+        }
+        if (!st && dirty && gpuCopyPageA650(kIova, kIova + 4096) && dramPageA650(phys[1], words)) {
+            for (unsigned i = 0; i < 1024; ++i) {rNew += words[i] == (0x22220000u | i); rOld += words[i] == (0x11110000u | i);}
+        }
+        if (!st) st = NativeAdrenoMaintainOwnedPages(const_cast<uint32_t *>(T), 4096, NativeAdrenoClean);
+        uint32_t touch = 0;
+        for (unsigned i = 0; i < 1024; ++i) touch += T[i];
+        __asm__ volatile("dsb sy" ::: "memory");
+        (void)touch;
+        if (!st && gpuCopyPageA650(kIova + 8192, kIova + 12288)) {
+            for (unsigned i = 0; i < 1024; ++i) wCpu += T[i] == (0x33330000u | i);
+            if (dramPageA650(phys[3], words)) for (unsigned i = 0; i < 1024; ++i) wDram += words[i] == (0x33330000u | i);
+        }
+        pass = !st && dirtyLines >= 48 && rNew == 1024 && wCpu == 1024 && wDram == 1024;
+    }
+    if (handle) (void)vm->unmap(handle);
+    if (buf) (void)NativeAdrenoMaintainOwnedPages(buf, kBytes, NativeAdrenoCleanInvalidate);
+    (void)mem.release();
+    if (buf) IOFreeAligned(buf, kBytes);
+    native_adreno_io_coherent = pass ? 1 : 0;
+    kprintf("y700: GPU COH d%u/64 a%u r%u/%u w%u/%u st=%x -> %s\n",
+            dirtyLines, attempts, rNew, rOld, wCpu, wDram, unsigned(st), pass ? "on" : "off");
+}
+
 // The submission object on ring 0, the CP always-on counter as the GPU clock, and the published device for user clients.
 bool publish() {
     uint32_t *p = native_gpu_publish;
@@ -1508,6 +1604,7 @@ bool publish() {
     // 33 rejects every non-kernel connection with kIOReturnNoResources at the scope step (measured 2026-10-31:
     // [gpu windows] mount fail stage 3 st e00002be, three processes refused). 31 was harmless on the fork, which
     // stored input_bits without reading it; the parity source reads it.
+    coherenceProbeA650(vm);
     p[2] = uint32_t(native_adreno_publish(vm, gSubmit, gRing, &gClock, p[1] ? nullptr : gTimer, &kDeviceInfo,
                                           NativeAdrenoGpuContextInputBits(), native_gpu_context.output_bits));
     publishRow(p[0] || p[2] ? "failed" : "ok");
@@ -1909,6 +2006,7 @@ void cpErrorRow() {
 // back to scattered pages, scattered BOs in all), and the GPU's busy share of the last beat in per mille. Only changed values reach
 // the log. (The fence waits that slept or spun, native_gpu_idle_sleeps/spins, made way for the pool's figures.)
 [[noreturn]] void heartbeat() {
+    native_gpu_freq_set_powered(1);
     uint32_t lastRptr = ~0u, lastIb1 = ~0u, lastRem1 = ~0u;
     uint64_t lastBusy = 0, lastNs = 0;
     for (unsigned t = 0;; t += 2) {
@@ -1939,11 +2037,11 @@ void cpErrorRow() {
         y700_gpu_live[4] = st.poisoned_jobs;
         char line[sizeof native_gpu_rows[0]];
         snprintf(line, sizeof line,
-            "LIVE irq%u last%x seen%x m%u | sub %u/%u t%u p%u | uc %u/%u | bo %u/%u r%u s%x | busy %u | cp %x/%x/%x"
+            "LIVE irq%u last%x seen%x m%u | sub %u/%u t%u p%u | uc %u/%u | bo %u/%u r%u s%x | busy %u gf%u | cp %x/%x/%x"
             " | rbbm %08x | scr %x | rw %x/%x | rb %x/%x cntl %x | sqe %x/%x base %x | roqavail %x/%x/%x | ahb %x aon %x prot %x",
             gIrqCount, gIrqLast, gIrqSeen, gIrqMasked, st.submissions, st.completed, st.timeouts, st.poisoned_jobs, opened, closed,
             native_adreno_bo_memory[4], native_adreno_bo_memory[5], native_adreno_bo_memory[2], native_adreno_bo_memory[3],
-            permille, rptr, ib1, rem1, gpuRead(0x210), gpuRead(0x885), gpuRead(0x806), gpuRead(0x807),
+            permille, kGpuMHz[native_gpu_freq[0] & 7u], rptr, ib1, rem1, gpuRead(0x210), gpuRead(0x885), gpuRead(0x806), gpuRead(0x807),
             /* The whole CP state at one instant. Every offset is an A6XX register (a6xx.xml, variants A6XX-A7XX):
              * ring base/control, SQE enable and its instruction base, the ROQ's RB/IB1/IB2 occupancy, AHB
              * control, the always-on counter and the protection control. Read together so one round answers
@@ -1976,7 +2074,10 @@ void cpErrorRow() {
         cpErrorRow();
         static bool oobDumped;
         if (!oobDumped && (gIrqSeen & (1u << 24))) {oobDumped = true; regDump("oob");}   // RBBM_INT_0 UCHE_OOB_ACCESS
-        IOSleep(2000);
+        for (unsigned sub = 0; sub < 80; ++sub) {
+            if (st.submissions >= 20u) native_gpu_freq_tick(t);
+            IOSleep(25);
+        }
     }
 }
 
@@ -2181,7 +2282,9 @@ extern "C" IOReturn nativeGpuRestart(void *cookie, NativeAdrenoRing *ring, uint3
 }
 
 
+extern "C" void y700_venus_probe_start(void) __attribute__((weak_import));
 extern "C" void native_gpu_probe(void) {
+    if (&y700_venus_probe_start) y700_venus_probe_start();
     // Before the thread below submits anything: the submission's diagnostics read through it.
     native_adreno_dram_read32 = dramRead32;
     /* hangCheck counts every fence that stops moving (fix42 read hangs=339 restarts=0) and, without a

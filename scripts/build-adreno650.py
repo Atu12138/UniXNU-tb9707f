@@ -19,6 +19,7 @@ out = ROOT / 'build/adreno740'
 out.mkdir(parents=True, exist_ok=True)
 # The driver checkout is an input for the same reason as the kits: Adreno650 is not a
 # component in UniXNU's catalogue, so the tree has no drivers/Adreno650 unless this names it.
+# Open-source Adreno650 driver: https://github.com/FFT-infra/Adreno650.git (commit d9113c6)
 driver = Path(os.environ.get('ADRENO650_DRIVER', '/Users/atu/y700-unixnu/ref-gpu/Adreno650'))
 # The three upstream kits this recipe compiles are not copied into the generated tree unless a
 # selected component asks for them, so the directory is an input rather than an assumption:

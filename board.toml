@@ -251,7 +251,7 @@ dram_size = "0x1c0000000"
 # shares the same zero padding, so only one of the two is selected at a time.
 panic_screen = true
 skip_setup_tool = "scripts/seed-data-skip-setup.py"
-timeout = 3
+timeout = 5
 # Stage-1 command line: verbose, to the GENI serial console at 0xa90000 that the stock
 # command line names as ttyMSM0.
 #
@@ -342,14 +342,14 @@ kernel_args = [
   "alioth-gpu=12",
   "alioth-gpu-zap=1",
   # "tu-debug=noubwc,nolrz",
-  "tu-autotune=4",
+  "tu-autotune=1",
   # Adreno 650 lacks A740 built-in border constants; force Turnip border-color table for swizzled A8Unorm corner masks.
   "tu-fbc=0",
   # "noidle=1", # b148: allow ARM64 WFI idle on 8 cores
   "gpu-addon=1",
   "appsync=1",
   # NativeUfs-alioth requires the sheng prefix. This target has no cached write implementation.
-  "sheng-data-persist=2", "data-fua=1",
+  "sheng-data-persist=2",
   "metal-archive-fallback=1",
   "vsync=120",
   "vsync-fixed=1",
